@@ -1,0 +1,52 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Serverus</title>
+<style>
+:root{color-scheme:dark;--b:#101418;--c:#1c2329;--t:#e4e9ed;--m:#93a1ac;--a:#6cc3e8}
+*{box-sizing:border-box}body{margin:0;background:var(--b);color:var(--t);font:15px/1.45 system-ui,sans-serif}
+header{position:sticky;top:0;background:var(--b);padding:12px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #2a333b;z-index:2}
+#path{flex:1 1 240px;overflow-wrap:anywhere}a{color:var(--a);text-decoration:none}
+button,select,input[type=search]{background:var(--c);color:var(--t);border:1px solid #33404a;border-radius:8px;padding:8px 12px;font:inherit}button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
+main{padding:12px 16px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.it{background:var(--c);border-radius:10px;padding:8px;position:relative;min-width:0}.it.sel{outline:2px solid var(--a)}
+.it a{display:block;color:inherit}.th{height:110px;display:flex;align-items:center;justify-content:center;font-size:42px;overflow:hidden;border-radius:6px}
+.th img{width:100%;height:100%;object-fit:cover}.nm{overflow-wrap:anywhere;margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.sz{color:var(--m);font-size:13px}
+.it input{position:absolute;top:12px;left:12px;width:20px;height:20px}
+.list{display:block}.list .it{display:flex;align-items:center;margin-bottom:6px;padding:6px 10px 6px 42px}.list .it a{display:flex;flex:1;align-items:center;gap:12px;min-width:0}.list .th{height:36px;width:48px;font-size:22px;flex:none}.list .nm{margin:0;flex:1}
+#msg{position:fixed;left:16px;right:16px;bottom:16px;background:#14506b;padding:12px 16px;border-radius:10px;display:none}
+#view{position:fixed;inset:0;background:#000e;display:none;align-items:center;justify-content:center;z-index:5}#view img,#view video{max-width:100%;max-height:100%}#view button{position:absolute;top:12px;right:12px}
+body.drag main{outline:3px dashed var(--a);outline-offset:-6px}
+</style></head><body>
+<header><div id="path"></div><input type="search" id="q" placeholder="이 폴더에서 찾기"><select id="sort"><option value="n">이름순</option><option value="t">최신순</option><option value="s">크기순</option></select><button id="mode">목록</button>
+<button id="up">올리기</button><button id="mk">새 폴더</button><button id="ren">이름 변경</button><button id="mv">이동</button><button id="dl">받기</button><button id="del">삭제</button><input type="file" id="f" multiple hidden></header>
+<main id="m"></main><div id="msg"></div><div id="view"><button>닫기</button><div id="vb"></div></div>
+<script>
+const $=i=>document.getElementById(i),here=location.pathname.replace(/\/*$/,'/'),sel=new Set();let items=[],canWrite=false;
+const url=n=>here+encodeURIComponent(n),ext=n=>n.split('.').pop().toLowerCase();
+const IMG=['jpg','jpeg','png','gif','webp','bmp','avif'],TH=[...IMG,'heic','mp4','mkv','mov','m4v','webm','avi','ts'],VID=['mp4','webm','m4v','mov','mkv'],AUD=['mp3','m4a','flac','ogg','opus','wav'];
+const size=b=>{let u=0;while(b>=1024&&u<4){b/=1024;u++}return b.toFixed(u&&b<100?1:0)+['B','KB','MB','GB','TB'][u]};
+function say(t,keep){$('msg').textContent=t;$('msg').style.display=t?'block':'none';clearTimeout(say.t);if(!keep)say.t=setTimeout(()=>say('',1),4000)}
+function crumbs(){const p=$('path');p.textContent='';let u='/';const add=(t,h)=>{const a=document.createElement('a');a.textContent=t;a.href=h;p.append(a,' / ')};add('Serverus','/');here.split('/').filter(Boolean).forEach(s=>{u+=s+'/';add(decodeURIComponent(s),u)})}
+async function load(){const r=await fetch(here+'?json');if(!r.ok)return say(await r.text());const j=await r.json();items=j.items;canWrite=j.w;sel.clear();draw()}
+function draw(){const k=$('sort').value,q=$('q').value.toLowerCase(),m=$('m');m.className=localStorage.v==='l'?'list':'grid';$('mode').textContent=localStorage.v==='l'?'격자':'목록';m.textContent='';
+ const l=items.filter(i=>i.n.toLowerCase().includes(q)&&!i.n.startsWith('.')).sort((a,b)=>b.d-a.d||(k==='n'?a.n.localeCompare(b.n,'ko',{numeric:true}):b[k]-a[k]));
+ for(const i of l){const d=document.createElement('div');d.className='it'+(sel.has(i.n)?' sel':'');const c=document.createElement('input');c.type='checkbox';c.checked=sel.has(i.n);c.setAttribute('aria-label',i.n+' 선택');c.onchange=()=>{c.checked?sel.add(i.n):sel.delete(i.n);d.classList.toggle('sel',c.checked);btn()};
+  const a=document.createElement('a');a.href=url(i.n)+(i.d?'/':'');const t=document.createElement('div');t.className='th';const e=ext(i.n);
+  if(!i.d&&TH.includes(e)){const g=new Image;g.loading='lazy';g.alt='';g.src=url(i.n)+'?thumb&v='+i.t;g.onerror=()=>{t.textContent=VID.includes(e)?'🎬':'🖼️'};t.append(g)}else t.textContent=i.d?'📁':AUD.includes(e)?'🎵':VID.includes(e)?'🎬':'📄';
+  if(!i.d&&[...IMG,...VID,...AUD].includes(e))a.onclick=v=>{if(v.ctrlKey||v.metaKey||v.button)return;v.preventDefault();show(i.n)};
+  const n=document.createElement('div');n.className='nm';n.textContent=i.n;const s=document.createElement('div');s.className='sz';s.textContent=i.d?'':size(i.s);a.append(t,n,s);d.append(c,a);m.append(d)}
+ if(!l.length)m.textContent='비어 있습니다';btn()}
+function btn(){for(const b of['up','mk'])$(b).disabled=!canWrite;for(const b of['mv','del'])$(b).disabled=!canWrite||!sel.size;$('ren').disabled=!canWrite||sel.size!==1;$('dl').disabled=![...sel].some(n=>items.some(i=>i.n===n&&!i.d))}
+function show(n){const e=ext(n),b=$('vb');b.textContent='';const x=IMG.includes(e)?new Image:document.createElement(VID.includes(e)?'video':'audio');x.src=url(n);if(x.controls!==undefined){x.controls=true;x.autoplay=true}x.onerror=()=>{say('브라우저가 재생하지 못하는 형식입니다. 내려받거나 드라이브로 연결해서 여세요.')};b.append(x);$('view').style.display='flex'}
+function hide(){$('view').style.display='none';$('vb').textContent=''}
+$('view').onclick=e=>{if(e.target===$('view')||e.target.tagName==='BUTTON')hide()};onkeydown=e=>{if(e.key==='Escape')hide()};
+async function req(m,u,h){const r=await fetch(u,{method:m,headers:h});if(!r.ok)throw Error(await r.text()||r.status)}
+async function each(f){try{for(const n of[...sel])await f(n);say('끝났습니다')}catch(e){say(e.message)}load()}
+$('del').onclick=()=>{if(confirm(sel.size+'개를 완전히 지울까요? 되돌릴 수 없습니다.'))each(n=>req('DELETE',url(n)))};
+$('ren').onclick=()=>{const o=[...sel][0],n=prompt('새 이름',o);if(n&&n!==o)each(()=>req('MOVE',url(o),{Destination:url(n),Overwrite:'F'}))};
+$('mv').onclick=()=>{const d=prompt('옮길 폴더',decodeURIComponent(here));if(d)each(n=>req('MOVE',url(n),{Destination:('/'+d+'/').replace(/\/+/g,'/').split('/').map(encodeURIComponent).join('/')+encodeURIComponent(n),Overwrite:'F'}))};
+$('mk').onclick=async()=>{const n=prompt('폴더 이름');if(n)try{await req('MKCOL',url(n));load()}catch(e){say(e.message)}};
+$('dl').onclick=()=>{[...sel].filter(n=>items.some(i=>i.n===n&&!i.d)).forEach((n,k)=>setTimeout(()=>{const a=document.createElement('a');a.href=url(n)+'?download';a.download=n;a.click()},k*400))};
+$('up').onclick=()=>$('f').click();$('f').onchange=()=>{send([...$('f').files]);$('f').value=''};
+async function send(fs){for(const[k,f]of fs.entries()){if(items.some(i=>i.n===f.name)&&!confirm(f.name+' 이(가) 이미 있습니다. 덮어쓸까요?'))continue;try{await new Promise((ok,no)=>{const x=new XMLHttpRequest;x.open('PUT',url(f.name));x.setRequestHeader('X-OC-Mtime',Math.floor(f.lastModified/1000));x.upload.onprogress=e=>say(`${k+1}/${fs.length} ${f.name} ${Math.floor(e.loaded/e.total*100)}%`,1);x.onload=()=>x.status<300?ok():no(Error(x.responseText));x.onerror=()=>no(Error('전송이 끊겼습니다'));x.send(f)});say(f.name+' 완료')}catch(e){say(f.name+': '+e.message,1);break}}load()}
+ondragover=e=>{e.preventDefault();document.body.classList.add('drag')};ondragleave=()=>document.body.classList.remove('drag');ondrop=e=>{e.preventDefault();document.body.classList.remove('drag');if(canWrite)send([...e.dataTransfer.files])};
+$('q').oninput=draw;$('sort').onchange=draw;$('mode').onclick=()=>{localStorage.v=localStorage.v==='l'?'g':'l';draw()};crumbs();load();
+</script></body></html>

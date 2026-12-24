@@ -1,0 +1,84 @@
+package com.serverus.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.lifecycleScope
+import com.serverus.R
+import com.serverus.core.Core
+import com.serverus.server.Config
+import com.serverus.server.ServerService
+
+class MainActivity : ComponentActivity() {
+    private lateinit var panes: List<Pane>
+    private val desk = Desk()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val dark = SystemBarStyle.dark(0)
+        enableEdgeToEdge(dark, dark)
+        panes = listOf(Pane("0", lifecycleScope), Pane("1", lifecycleScope))
+        savedInstanceState?.let { b -> panes.forEachIndexed { i, p -> b.getString("p$i")?.let { p.go(b.getString("c$i"), it) } } }
+        setContent {
+            MaterialTheme(darkColorScheme(
+                primary = Color(0xFF6CC3E8), onPrimary = Color(0xFF00344A), primaryContainer = Color(0xFF14506B), onPrimaryContainer = Color(0xFFE4E9ED),
+                secondary = Color(0xFF2BB673), secondaryContainer = Color(0xFF14506B), onSecondaryContainer = Color(0xFFE4E9ED),
+                background = Color(0xFF101418), surface = Color(0xFF101418), surfaceContainer = Color(0xFF171D22), surfaceContainerHigh = Color(0xFF1C2329), surfaceContainerHighest = Color(0xFF1C2329),
+            )) { Surface(Modifier.fillMaxSize()) { Root() } }
+        }
+    }
+
+    /** '강제 중지' 를 당하면 안드로이드가 자동 복구를 막으므로, 앱을 열 때 켜져 있어야 할 서버를 다시 켠다 */
+    override fun onResume() {
+        super.onResume()
+        if (Config.load(filesDir).enabled) runCatching { ServerService.send(this, ServerService.ACTION_ENSURE) }
+    }
+
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); panes.forEachIndexed { i, p -> o.putString("p$i", p.path); o.putString("c$i", p.conn) } }
+
+    @Composable
+    private fun Root() {
+        var tab by remember { mutableIntStateOf(0) }
+        var allowed by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+        LifecycleResumeEffect(Unit) { allowed = Environment.isExternalStorageManager(); panes.forEach { it.refresh() }; onPauseOrDispose { } }
+        val wide = LocalConfiguration.current.screenWidthDp >= 840
+        val dual = wide && Core.flag("dual", true)
+        val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "로컬 서버" to painterResource(R.drawable.ic_disk), "다른 서버" to painterResource(R.drawable.ic_cloud))
+        val body: @Composable (Modifier) -> Unit = { m -> Box(m) { when (tab) {
+            0 -> if (allowed) ExplorerScreen(panes, dual, desk) { moveTaskToBack(true) } else Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                Text("파일을 보려면 '모든 파일 접근' 권한이 필요합니다.")
+                Button({ startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }) { Text("허용하기") }
+            }
+            3 -> {
+                BackHandler { tab = 0 }
+                ServersScreen(if (!dual) "누르면 파일 탭에서 열립니다" else "누르면 파일 탭의 ${if (desk.focus == 0) "왼쪽" else "오른쪽"} 창에서 열립니다") { c -> panes[if (dual) desk.focus else 0].go(c.id, c.path); tab = 0 }
+            }
+            1 -> JobsScreen()
+            else -> ServerScreen()
+        } } }
+        if (wide) Row(Modifier.fillMaxSize().safeDrawingPadding()) {
+            NavigationRail { Spacer(Modifier.weight(1f)); tabs.forEachIndexed { i, (t, ic) -> NavigationRailItem(tab == i, { tab = i }, { Icon(ic, null) }, label = { Text(t) }) }; Spacer(Modifier.weight(1f)) }
+            body(Modifier.weight(1f))
+        } else Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            body(Modifier.weight(1f))
+            NavigationBar(windowInsets = WindowInsets(0)) { tabs.forEachIndexed { i, (t, ic) -> NavigationBarItem(tab == i, { tab = i }, { Icon(ic, null) }, label = { Text(t) }) } }
+        }
+    }
+}

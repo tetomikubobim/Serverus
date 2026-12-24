@@ -1,0 +1,353 @@
+package com.serverus.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.text.format.Formatter
+import android.util.LruCache
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.serverus.R
+import com.serverus.core.*
+import com.serverus.fs.Entry
+import com.serverus.fs.Paths
+import com.serverus.server.HttpServer
+import com.serverus.server.Thumbs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class Clip(val conn: String?, val items: List<Entry>, val move: Boolean)
+
+/** 지금 떠 있는 대화상자 */
+sealed interface Ask {
+    data class Paste(val clip: Clip, val pane: Pane, val dir: String, val same: Int) : Ask
+    data class Delete(val pane: Pane, val items: List<Entry>) : Ask
+    data class Rename(val pane: Pane, val items: List<Entry>) : Ask
+    data class NewFolder(val pane: Pane) : Ask
+    data class Zip(val pane: Pane, val items: List<Entry>) : Ask
+    data class Unzip(val e: Entry, val wrong: String) : Ask
+    data class Info(val pane: Pane, val items: List<Entry>) : Ask
+    data class Server(val c: Conn?, val found: Found? = null) : Ask
+    data object EmptyTrash : Ask
+}
+
+/** 탭을 옮겨 다녀도 남아야 하는 것: 고른 창, 붙여 넣으려고 집어 둔 파일 */
+class Desk { var focus by mutableIntStateOf(0); var clip by mutableStateOf<Clip?>(null) }
+
+@Composable
+fun ExplorerScreen(panes: List<Pane>, dual: Boolean, desk: Desk, onExit: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var focus by desk::focus
+    var clip by desk::clip
+    var ask by remember { mutableStateOf<Ask?>(null) }
+    if (!dual) focus = 0
+    val done by Jobs.finished.collectAsState()
+    LaunchedEffect(done) { if (done > 0) panes.forEach { it.refresh() } }
+    BackHandler { if (!panes[focus].back()) onExit() }
+
+    fun start(c: Clip, p: Pane, clash: Clash) { Jobs.copy(c.conn, c.items, p.conn, p.path!!, clash, c.move); clip = null; Toast.makeText(ctx, "작업을 시작했습니다", Toast.LENGTH_SHORT).show() }
+    fun paste(c: Clip, p: Pane) {
+        val dir = p.path ?: return
+        // 붙여 넣기 직전에 대상 폴더를 다시 읽어 겹치는 이름을 센다
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { Core.again(p.conn) { it.list(dir) }.mapTo(HashSet()) { it.name.lowercase() } } }
+            r.onFailure { Toast.makeText(ctx, Core.message(it), Toast.LENGTH_LONG).show() }.onSuccess { have ->
+                val same = c.items.count { it.name.lowercase() in have }
+                if (same == 0 || (c.conn == p.conn && c.items.all { Paths.parent(it.path) == dir })) start(c, p, Clash.KEEP_BOTH) else ask = Ask.Paste(c, p, dir, same)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.weight(1f)) {
+            panes.take(if (dual) 2 else 1).forEachIndexed { i, p ->
+                if (i > 0) VerticalDivider()
+                PaneView(p, Modifier.weight(1f), dual && i == focus, { focus = i }, { ask = it }, { clip = it },
+                    if (dual) { move -> val o = panes[1 - i]; if (o.path == null) Toast.makeText(ctx, "반대쪽에 폴더를 먼저 여세요", Toast.LENGTH_SHORT).show() else { paste(Clip(p.conn, p.picked(), move), o); p.selected = emptySet() } } else null)
+            }
+        }
+        clip?.let { c ->
+            Surface(color = MaterialTheme.colorScheme.primaryContainer) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text((if (c.move) "이동할 것: " else "복사할 것: ") + Jobs.label(c.items), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton({ clip = null }) { Text("취소") }
+                    Button({ paste(c, panes[focus]) }, enabled = panes[focus].path != null) { Text("여기에 붙여넣기") }
+                }
+            }
+        }
+    }
+    ask?.let { a -> Dialogs(a, { ask = it }, { c, p, cl -> start(c, p, cl) }) }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PaneView(p: Pane, mod: Modifier, active: Boolean, onFocus: () -> Unit, ask: (Ask) -> Unit, onClip: (Clip) -> Unit, toOther: ((Boolean) -> Unit)?) {
+    val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    var sorting by remember { mutableStateOf(false) }
+    Column(mod.fillMaxHeight().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { onFocus() }) {
+        // 위쪽 막대
+        Row(Modifier.fillMaxWidth().background(if (active) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (p.query != null) {
+                IconButton({ p.stopSearch() }) { Icon(Icons.Default.Close, "검색 닫기") }
+                OutlinedTextField(p.query!!, { p.query = it }, Modifier.weight(1f).padding(vertical = 4.dp), placeholder = { Text("찾을 이름") }, singleLine = true)
+                TextButton({ onFocus(); p.searchDeep() }) { Text("하위 폴더까지") }
+            } else {
+                IconButton({ onFocus(); p.home() }) { Icon(Icons.Default.Home, "처음 화면") }
+                if (p.path != null || p.trash) IconButton({ onFocus(); p.up() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "위 폴더") }
+                Crumbs(p, Modifier.weight(1f), onFocus)
+                if (p.path != null) {
+                    IconButton({ onFocus(); p.query = "" }) { Icon(Icons.Default.Search, "검색") }
+                    Box {
+                        IconButton({ onFocus(); menu = true }) { Icon(Icons.Default.MoreVert, "메뉴") }
+                        DropdownMenu(menu, { menu = false }) {
+                            @Composable fun item(t: String, f: () -> Unit) = DropdownMenuItem({ Text(t) }, { menu = false; f() })
+                            item("새 폴더") { ask(Ask.NewFolder(p)) }
+                            item("새로 고침") { p.refresh() }
+                            item("모두 선택") { p.selected = p.shown().mapTo(HashSet()) { it.path } }
+                            item("정렬: ${p.sort.label}") { sorting = true }
+                            item(if (p.grid) "목록으로 보기" else "격자로 보기") { p.toggleGrid() }
+                            item(if (p.hidden) "숨김 파일 감추기" else "숨김 파일 보기") { p.toggleHidden() }
+                            item(if ((p.conn to p.path!!) in Core.favorites()) "즐겨찾기 빼기" else "즐겨찾기 추가") { Core.toggleFavorite(p.conn, p.path!!) }
+                        }
+                        DropdownMenu(sorting, { sorting = false }) { Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label) }, { sorting = false; p.sortBy(s) }, trailingIcon = { if (s == p.sort) Icon(Icons.Default.Check, null) }) } }
+                    }
+                }
+            }
+        }
+        if (p.loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else Spacer(Modifier.height(4.dp))
+        if (p.error.isNotEmpty()) Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(p.error, color = MaterialTheme.colorScheme.error)
+            Button({ p.refresh() }) { Text("다시 시도") }
+        }
+        Box(Modifier.weight(1f)) {
+            when {
+                p.trash -> TrashList(p, ask)
+                p.path == null -> Places(p, ask, onFocus)
+                else -> Files(p, onFocus) { e ->
+                    onFocus()
+                    when {
+                        p.selected.isNotEmpty() -> p.toggle(e)
+                        e.isDir -> p.go(p.conn, e.path)
+                        Archive.isArchive(e.name) && p.conn == null -> ask(Ask.Unzip(e, ""))
+                        else -> Open.open(ctx, p.conn, e, p.all)
+                    }
+                }
+            }
+        }
+        if (p.selected.isNotEmpty()) {
+            val l = p.picked()
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${l.size}개", Modifier.padding(horizontal = 8.dp))
+                    @Composable fun act(t: String, f: () -> Unit) = TextButton({ onFocus(); f() }) { Text(t) }
+                    if (toOther != null) { act("반대쪽으로 복사") { toOther(false) }; act("반대쪽으로 이동") { toOther(true) } }
+                    act("복사") { onClip(Clip(p.conn, l, false)); p.selected = emptySet() }
+                    act("이동") { onClip(Clip(p.conn, l, true)); p.selected = emptySet() }
+                    act("삭제") { ask(Ask.Delete(p, l)) }
+                    if (p.deep == null || l.size == 1) act("이름 변경") { ask(Ask.Rename(p, l)) }
+                    if (p.conn == null) {
+                        act("압축") { ask(Ask.Zip(p, l)) }
+                        if (l.none { it.isDir }) act("공유") { Open.share(ctx, l) }
+                    }
+                    act("정보") { ask(Ask.Info(p, l)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Crumbs(p: Pane, mod: Modifier, onFocus: () -> Unit) {
+    val s = rememberScrollState()
+    LaunchedEffect(p.path, s.maxValue) { s.scrollTo(s.maxValue) }
+    Row(mod.horizontalScroll(s), verticalAlignment = Alignment.CenterVertically) {
+        val path = p.path
+        if (path == null) { Text(p.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(8.dp)); return@Row }
+        val vol = if (p.conn == null) Trash.volumes().find { path == it.second.path || path.startsWith(it.second.path + "/") } else null
+        val base = vol?.second?.path ?: ""
+        val name = vol?.first ?: p.connection()?.name ?: "/"
+        val parts = path.removePrefix(base).split('/').filter { it.isNotEmpty() }
+        @Composable fun crumb(t: String, to: String, last: Boolean) = Text(t, Modifier.clip(RoundedCornerShape(6.dp)).clickable { onFocus(); p.go(p.conn, to) }.padding(horizontal = 6.dp, vertical = 8.dp), maxLines = 1,
+            color = if (last) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        crumb(name, base.ifEmpty { "/" }, parts.isEmpty())
+        parts.forEachIndexed { i, t -> Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant); crumb(t, base + "/" + parts.take(i + 1).joinToString("/"), i == parts.lastIndex) }
+    }
+}
+
+@Composable
+private fun Places(p: Pane, ask: (Ask) -> Unit, onFocus: () -> Unit) {
+    val ctx = LocalContext.current
+    var ver by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(2000); ver++ } }   // 외장하드를 꽂으면 바로 보이게
+    val vols = remember(ver, p.tick) { Trash.volumes() }
+    val conns = remember(ver, p.tick) { Core.conns() }
+    val favs = remember(ver, p.tick) { Core.favorites() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        fun head(t: String) = item(t) { Text(t, Modifier.padding(16.dp, 14.dp, 16.dp, 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+        head("저장소")
+        items(vols, { "v" + it.second.path }) { (n, f) ->
+            val total = f.totalSpace; val free = f.usableSpace
+            Place(R.drawable.ic_disk, n, "${Formatter.formatFileSize(ctx, free)} 남음 / ${Formatter.formatFileSize(ctx, total)}", if (total > 0) 1f - free.toFloat() / total else null) { onFocus(); p.go(null, f.path) }
+        }
+        item("trash") { Place(R.drawable.ic_zip, "휴지통", "지운 파일을 되돌리거나 비웁니다") { onFocus(); p.openTrash() } }
+        if (favs.isNotEmpty()) head("즐겨찾기")
+        items(favs, { "f${it.first}|${it.second}" }) { (c, path) -> Place(R.drawable.ic_folder, Paths.name(path).ifEmpty { "/" }, (conns.find { it.id == c }?.name?.plus("  ") ?: "") + path, onRemove = { Core.toggleFavorite(c, path); ver++ }) { onFocus(); p.go(c, path) } }
+    }
+}
+
+/** 다른 서버 탭. 누른 서버는 파일 탭에서 열린다. */
+@Composable
+fun ServersScreen(note: String, onOpen: (Conn) -> Unit) {
+    val ctx = LocalContext.current
+    var ask by remember { mutableStateOf<Ask?>(null) }
+    val conns = remember(ask) { Core.conns() }
+    val found by remember { discover(ctx) }.collectAsState(emptyList())
+    val fresh = found.filter { f -> conns.none { it.host == f.host && it.port == f.port } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        fun head(t: String) = item(t) { Text(t, Modifier.padding(16.dp, 14.dp, 16.dp, 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+        item("title") { Column(Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp)) {
+            Text("다른 서버", style = MaterialTheme.typography.headlineMedium)
+            Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } }
+        items(conns, { "c" + it.id }) { c -> Place(R.drawable.ic_cloud, c.name, "${c.proto.label} · ${c.host}:${c.port}", onEdit = { ask = Ask.Server(c) }) { onOpen(c) } }
+        item("add") { TextButton({ ask = Ask.Server(null) }, Modifier.padding(horizontal = 8.dp)) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("서버 추가") } }
+        if (fresh.isNotEmpty()) head("같은 네트워크에서 찾은 서버")
+        items(fresh, { "d${it.name}${it.proto}${it.host}" }) { f -> Place(R.drawable.ic_cloud, f.name, "${f.proto.label} · ${f.host}:${f.port}") { ask = Ask.Server(null, f) } }
+    }
+    ask?.let { a -> Dialogs(a, { ask = it }, { _, _, _ -> }) }
+}
+
+@Composable
+private fun Place(icon: Int, name: String, note: String, used: Float? = null, onEdit: (() -> Unit)? = null, onRemove: (() -> Unit)? = null, onClick: () -> Unit) =
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(icon), null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (used != null) LinearProgressIndicator({ used }, Modifier.fillMaxWidth().padding(top = 6.dp), drawStopIndicator = {})
+        }
+        if (onEdit != null) IconButton(onEdit) { Icon(Icons.Default.Edit, "$name 고치기") }
+        if (onRemove != null) IconButton(onRemove) { Icon(Icons.Default.Close, "$name 즐겨찾기 빼기") }
+    }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Files(p: Pane, onFocus: () -> Unit, onOpen: (Entry) -> Unit) {
+    val ctx = LocalContext.current
+    val l = remember(p.all, p.deep, p.sort, p.hidden, p.query) { p.shown() }
+    val fmt = remember { SimpleDateFormat("yy-MM-dd HH:mm", Locale.KOREA) }
+    val key = "${p.conn}|${p.path}"
+    if (l.isEmpty() && !p.loading && p.error.isEmpty()) return Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (p.query.isNullOrEmpty()) "빈 폴더" else "찾는 파일이 없습니다", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    val grid = p.grid
+    val state = key(key, grid) { rememberLazyGridState(p.scroll[key]?.first ?: 0, p.scroll[key]?.second ?: 0) }
+    DisposableEffect(key, grid) { onDispose { p.scroll[key] = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset } }
+    LazyVerticalGrid(if (grid) GridCells.Adaptive(128.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(), state, contentPadding = PaddingValues(if (grid) 8.dp else 0.dp)) {
+        items(l, { it.path }) { e ->
+            val sel = e.path in p.selected
+            val m = Modifier.combinedClickable(onLongClick = { onFocus(); p.toggle(e) }) { onOpen(e) }
+            val note = if (e.isDir) (if (e.time > 0) fmt.format(Date(e.time)) else "") else Formatter.formatFileSize(ctx, e.size) + if (e.time > 0) "  ·  " + fmt.format(Date(e.time)) else ""
+            if (grid) Column(Modifier.padding(4.dp).clip(RoundedCornerShape(10.dp)).then(if (sel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier).background(MaterialTheme.colorScheme.surfaceContainerHighest).then(m)) {
+                Thumb(p.conn, e, Modifier.fillMaxWidth().height(96.dp), 48)
+                Text(e.name, Modifier.padding(8.dp, 6.dp).heightIn(min = 40.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            } else Row(m.fillMaxWidth().background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).padding(12.dp, 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).clickable { onFocus(); p.toggle(e) }, Alignment.Center) { if (sel) Icon(Icons.Default.Check, "선택됨") else Thumb(p.conn, e, Modifier.fillMaxSize(), 28) }
+                Column(Modifier.padding(start = 14.dp)) {
+                    Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(if (p.deep != null) Paths.parent(e.path) else note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+private val memory = object : LruCache<String, Bitmap>(48 shl 20) { override fun sizeOf(k: String, v: Bitmap) = v.byteCount }
+private val gate = Semaphore(4)
+private val thumbs by lazy { Thumbs(Core.ctx) }
+
+@Composable
+private fun Thumb(conn: String?, e: Entry, mod: Modifier, icon: Int) {
+    val mime = if (e.isDir) "" else HttpServer.mime(e.name)
+    val key = "$conn|${e.path}|${e.time}"
+    val can = (mime.startsWith("image/") && !mime.contains("svg")) || (conn == null && mime.startsWith("video/"))
+    val bmp by produceState(memory.get(key), key) {
+        if (value != null || !can) return@produceState
+        value = gate.withPermit { withContext(Dispatchers.IO) { runCatching {
+            // 서버의 사진은 너무 크지 않은 것만 받아서 줄인다
+            val b = if (conn == null) thumbs.get(File(e.path)) else if (e.size in 1..15_000_000) Core.again(conn) { fs -> fs.read(e.path).use { it.readBytes() } } else null
+            b?.let { d ->
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(d, 0, d.size, o)
+                var s = 1; while (minOf(o.outWidth, o.outHeight) / (s * 2) >= 240) s *= 2
+                BitmapFactory.decodeByteArray(d, 0, d.size, BitmapFactory.Options().apply { inSampleSize = s })
+            }?.also { memory.put(key, it) }
+        }.getOrNull() } }
+    }
+    Box(mod, Alignment.Center) {
+        val b = bmp
+        if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(painterResource(when {
+            e.isDir -> R.drawable.ic_folder; mime.startsWith("video/") -> R.drawable.ic_video; mime.startsWith("audio/") -> R.drawable.ic_audio
+            mime.startsWith("image/") -> R.drawable.ic_image; Archive.isArchive(e.name) -> R.drawable.ic_zip; else -> R.drawable.ic_file
+        }), null, Modifier.size(icon.dp), tint = if (e.isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun TrashList(p: Pane, ask: (Ask) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val l by produceState<List<Trash.Item>?>(null, p.tick) { value = withContext(Dispatchers.IO) { Trash.list() } }
+    val items = l ?: return
+    if (items.isEmpty()) return Box(Modifier.fillMaxSize(), Alignment.Center) { Text("휴지통이 비어 있습니다", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    fun run(f: () -> Unit) = scope.launch { withContext(Dispatchers.IO) { runCatching(f) }.onFailure { Toast.makeText(ctx, Core.message(it), Toast.LENGTH_LONG).show() }; p.refresh() }
+    Column {
+        TextButton({ ask(Ask.EmptyTrash) }, Modifier.padding(horizontal = 8.dp)) { Text("휴지통 비우기") }
+        LazyColumn { items(items, { it.dir.path }) { t ->
+            Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.from, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton({ run { Trash.restore(t) } }) { Text("되돌리기") }
+            }
+        } }
+    }
+}
