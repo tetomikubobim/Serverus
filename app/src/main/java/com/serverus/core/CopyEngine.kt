@@ -61,7 +61,28 @@ class CopyEngine(
         val trees = rest.map { scan(src, it) }
         p.total(trees.sumOf(::bytes), trees.sumOf(::files))
         val names = names(dst, dir)
-        for (t in trees) if (copy(src, t, dst, dir, names, clash) && move) { check(); retry(src, null) { open(src).stat(t.e.path)?.let { open(src).deleteTree(it) } } }
+        for (t in trees) if (copy(src, t, dst, dir, names, clash) && move) { check(); retry(src, null) { if (open(src).stat(t.e.path) != null) open(src).deleteTree(t.e) } }
+    }
+
+    /** 하나씩 지우며 센다. 이미 없는 것은 지운 것으로 친다. gone 은 고른 것 하나가 다 지워질 때마다 부른다. */
+    fun delete(conn: String?, items: List<Entry>, gone: (Entry) -> Unit = {}) {
+        p.note("파일 세는 중…")
+        val whole = retry(conn, null) { open(conn).deletesWhole }
+        fun walk(e: Entry): Tree { check(); return Tree(e, if (e.isDir && !e.link && !whole) retry(conn, null) { open(conn).list(e.path) }.map(::walk) else emptyList()) }
+        fun count(t: Tree): Int = 1 + t.kids.sumOf(::count)
+        val trees = items.filter { !it.isDir || it.link || retry(conn, null) { open(conn).stat(it.path) } != null }.map(::walk)
+        p.total(0, trees.sumOf(::count))
+        fun rm(t: Tree) {
+            t.kids.forEach(::rm)
+            check(); p.file(t.e.name)
+            retry(conn, null) {
+                val f = open(conn)
+                try { if (whole) f.deleteTree(t.e) else if (t.e.isDir && !t.e.link) f.deleteDir(t.e.path) else f.deleteFile(t.e.path) }
+                catch (x: Exception) { if (isTransient(x) || f.stat(t.e.path) != null) throw x }
+            }
+            p.fileDone()
+        }
+        for (t in trees) { rm(t); gone(t.e) }
     }
 
     /** 같은 디스크면 이름만 바꾸면 된다. 안 된 것만 돌려준다. */

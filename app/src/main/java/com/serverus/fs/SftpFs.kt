@@ -41,8 +41,9 @@ class SftpFs(host: String, port: Int, user: String, password: String, pin: CertP
     override fun list(path: String) = sftp.ls(path).filter { Paths.safe(it.name) }.map { r ->
         val p = Paths.join(path, r.name)
         // 심볼릭 링크는 가리키는 쪽을 본다
-        val a = if (r.attributes.type == FileMode.Type.SYMLINK) runCatching { sftp.stat(p) }.getOrDefault(r.attributes) else r.attributes
-        entry(p, a, a.type == FileMode.Type.DIRECTORY)
+        val link = r.attributes.type == FileMode.Type.SYMLINK
+        val a = if (link) runCatching { sftp.stat(p) }.getOrDefault(r.attributes) else r.attributes
+        entry(p, a, a.type == FileMode.Type.DIRECTORY).copy(link = link)
     }
 
     override fun stat(path: String) = sftp.statExistence(path)?.let { entry(path, it, it.type == FileMode.Type.DIRECTORY) }

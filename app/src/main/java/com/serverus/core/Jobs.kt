@@ -13,14 +13,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.widget.Toast
 import com.serverus.R
 import com.serverus.fs.Entry
 import com.serverus.ui.MainActivity
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
-class Job(val title: String, private val work: (Job) -> Unit) : Progress {
+/** quick: 이름만 바꾸는 것처럼 가벼운 일. 긴 복사가 끝나기를 기다리지 않는다. */
+class Job(val title: String, val quick: Boolean = false, private val work: (Job) -> Unit) : Progress {
     enum class State { WAIT, RUN, DONE, FAIL, CANCEL }
     @Volatile var state = State.WAIT
     @Volatile var total = 0L
@@ -31,6 +34,9 @@ class Job(val title: String, private val work: (Job) -> Unit) : Progress {
     @Volatile var note = ""
     @Volatile var speed = 0L
     @Volatile override var cancelled = false
+    /** 0~1. 아직 모르면 null */
+    val part: Float? get() = when { total > 0 -> (done.toFloat() / total).coerceIn(0f, 1f); files > 0 -> (filesDone.toFloat() / files).coerceIn(0f, 1f); else -> null }
+    val count get() = if (files > 0) "$filesDone/$files" else ""
     private var markT = 0L; private var markB = 0L
 
     override fun total(bytes: Long, files: Int) { total = bytes; this.files = files }
@@ -55,20 +61,51 @@ class Job(val title: String, private val work: (Job) -> Unit) : Progress {
 object Jobs {
     val list = CopyOnWriteArrayList<Job>()
     private val pool = Executors.newSingleThreadExecutor { Thread(it, "jobs") }
+    private val quick = Executors.newSingleThreadExecutor { Thread(it, "jobs-quick") }
+    private val ui = Handler(Looper.getMainLooper())
     val busy get() = list.any { it.state == Job.State.WAIT || it.state == Job.State.RUN }
     /** 끝날 때마다 늘어난다. 화면이 이걸 보고 새로 고친다. */
     val finished = kotlinx.coroutines.flow.MutableStateFlow(0)
 
-    fun add(title: String, work: (Job) -> Unit): Job = Job(title, work).also { list.add(it); submit(it) }
+    fun add(title: String, quick: Boolean = false, work: (Job) -> Unit): Job = Job(title, quick, work).also { list.add(it); submit(it) }
     fun retry(j: Job) { j.cancelled = false; j.state = Job.State.WAIT; submit(j) }
-    private fun submit(j: Job) { WorkService.start(); pool.execute { j.run(); finished.value++ } }
+    private fun submit(j: Job) { WorkService.start(); (if (j.quick) quick else pool).execute {
+        j.run(); finished.update { it + 1 }
+        if (j.state == Job.State.FAIL) ui.post { Toast.makeText(Core.ctx, "${j.title}\n${j.note}", Toast.LENGTH_LONG).show() }
+    } }
     fun clear() { list.removeAll { it.state != Job.State.WAIT && it.state != Job.State.RUN } }
 
     fun copy(src: String?, items: List<Entry>, dst: String?, dir: String, clash: Clash, move: Boolean) =
         add((if (move) "이동: " else "복사: ") + label(items)) { j ->
-            CopyEngine(Core::fs, Core::reset, j).run(src, items, dst, dir, clash, move)
+            engine(j).run(src, items, dst, dir, clash, move)
             if (dst == null) scanMedia(items.map { com.serverus.fs.Paths.join(dir, it.name) })
         }
+
+    private fun engine(j: Job) = CopyEngine(Core::fs, Core::reset, j)
+
+    /** 휴지통을 거치지 않고 지운다 */
+    fun delete(conn: String?, items: List<Entry>) = add("삭제: " + label(items)) { j ->
+        try { engine(j).delete(conn, items) } finally { if (conn == null) scanMedia(items.map { it.path }) }
+    }
+
+    fun trash(items: List<Entry>) = add("휴지통으로: " + label(items), quick = true) { j ->
+        j.total(0, items.size)
+        val roots = Trash.volumes().map { it.second }
+        try {
+            for (e in items) {
+                if (j.cancelled) throw CancellationException()
+                j.file(e.name)
+                if (java.io.File(e.path).exists()) Trash.move(e.path, roots)   // 다시 시도할 때 이미 옮긴 것은 건너뛴다
+                j.fileDone()
+            }
+        } finally { scanMedia(items.map { it.path }) }
+    }
+
+    fun emptyTrash() = add("휴지통 비우기") { j ->
+        val all = Trash.list().associateBy { it.file.path }
+        all.values.filter { !it.file.exists() }.forEach(Trash::purge)
+        engine(j).delete(null, all.keys.mapNotNull(com.serverus.fs.LocalFs::stat)) { Trash.purge(all.getValue(it.path)) }
+    }
 
     fun label(l: List<Entry>) = l.first().name + if (l.size > 1) " 외 ${l.size - 1}개" else ""
     fun scanMedia(paths: List<String>) = MediaScannerConnection.scanFile(Core.ctx, paths.toTypedArray(), null, null)
@@ -106,7 +143,7 @@ class WorkService : Service() {
         val b = Notification.Builder(this, "work").setSmallIcon(R.drawable.ic_stat).setOngoing(true)
             .setContentTitle(j?.title ?: "영상을 보내는 중")
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-        if (j != null) b.setProgress(1000, if (j.total > 0) (j.done * 1000 / j.total).toInt() else 0, j.total == 0L).setContentText(j.note.ifEmpty { j.current })
+        if (j != null) b.setProgress(1000, ((j.part ?: 0f) * 1000).toInt(), j.part == null).setContentText(j.note.ifEmpty { "${j.count}  ${j.current}" })
         return b.build()
     }
 

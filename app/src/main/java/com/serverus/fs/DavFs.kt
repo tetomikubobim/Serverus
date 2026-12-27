@@ -40,6 +40,7 @@ class DavFs(base: String, user: String, password: String, pin: CertPin) : Vfs {
             }
         }.build()
 
+    override val deletesWhole get() = true
     override val canResume get() = false   // WebDAV 에는 이어 올리기 표준이 없다
 
     init { list("/") }

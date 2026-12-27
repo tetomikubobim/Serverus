@@ -42,9 +42,14 @@ class Pane(private val key: String, private val scope: CoroutineScope) {
     val atRoot get() = path == null || path == "/" || (conn == null && com.serverus.core.Trash.volumes().any { it.second.path == path })
     fun connection(): Conn? = Core.conn(conn)
 
-    fun shown(): List<Entry> {
+    /** 화면에 나오는 것들 (정렬 전) */
+    fun visible(): List<Entry> {
         val q = query?.trim()?.lowercase().orEmpty()
-        val l = deep ?: all.filter { (hidden || !it.name.startsWith(".")) && (q.isEmpty() || q in it.name.lowercase()) }
+        return deep ?: all.filter { (hidden || !it.name.startsWith(".")) && (q.isEmpty() || q in it.name.lowercase()) }
+    }
+
+    fun shown(): List<Entry> {
+        val l = visible()
         val by: Comparator<Entry> = when (sort) {
             Sort.NAME -> NATURAL
             Sort.TIME -> compareByDescending<Entry> { it.time }.then(NATURAL)

@@ -27,8 +27,8 @@ class FakeFs(val dir: File, private val failAt: Long = 0, override val canResume
 
 class CopyEngineTest {
     private val a = Files.createTempDirectory("a").toFile(); private val b = Files.createTempDirectory("b").toFile()
-    private inner class P(var stopAfter: Long = Long.MAX_VALUE) : Progress { var sum = 0L; var tot = 0L; var files = 0; override val cancelled get() = sum >= stopAfter
-        override fun total(bytes: Long, files: Int) { tot = bytes }; override fun file(name: String) {}; override fun moved(bytes: Long) { sum += bytes }; override fun fileDone() { files++ }; override fun note(msg: String) {} }
+    private inner class P(var stopAfter: Long = Long.MAX_VALUE) : Progress { var sum = 0L; var tot = 0L; var files = 0; var count = 0; override val cancelled get() = sum >= stopAfter
+        override fun total(bytes: Long, files: Int) { tot = bytes; count = files }; override fun file(name: String) {}; override fun moved(bytes: Long) { sum += bytes }; override fun fileDone() { files++ }; override fun note(msg: String) {} }
     private fun put(d: File, p: String, n: Int, seed: Long = 1) = File(d, p).also { it.parentFile!!.mkdirs(); it.writeBytes(ByteArray(n).also { x -> java.util.Random(seed).nextBytes(x) }); it.setLastModified(1_600_000_000_000) }
     private fun go(x: FakeFs, y: FakeFs, items: List<String>, to: String = "/", clash: Clash = Clash.KEEP_BOTH, move: Boolean = false, p: P = P(), same: Boolean = false): P {
         CopyEngine({ if (it == "a" || same) x else y }, {}, p, listOf(1, 1, 1, 1, 1, 1)).run("a", items.map { x.stat(it)!! }, if (same) "a" else "b", to, clash, move); return p }
@@ -76,6 +76,23 @@ class CopyEngineTest {
         put(a, "big", 9_000_000)
         assertTrue(runCatching { go(FakeFs(a), FakeFs(b), listOf("/big"), move = true, p = P(3_000_000)) }.exceptionOrNull() is CancellationException)
         assertEquals(0, b.list()!!.size); assertTrue(File(a, "big").exists())
+    }
+    @Test fun 지우면서_센다() {
+        put(a, "d/x/1", 5); put(a, "d/2", 5); put(a, "f", 5); put(a, "남는것", 5); val x = FakeFs(a); val p = P(); val gone = ArrayList<String>()
+        val items = listOf("/d", "/f").map { x.stat(it)!! }
+        CopyEngine({ x }, {}, p).delete("a", items) { gone += it.name }
+        assertEquals(listOf("남는것"), a.list()!!.toList()); assertEquals(5, p.count); assertEquals(5, p.files); assertEquals(listOf("d", "f"), gone)
+        CopyEngine({ x }, {}, P()).delete("a", items)   // 이미 없는 것을 다시 지워도 실패가 아니다
+    }
+    @Test fun 지우다_끊겨도_이어서_지운다() {
+        repeat(5) { put(a, "d/$it", 5) }; val x = FakeFs(a); var cut = 0
+        val flaky = object : Vfs by x { override fun deleteFile(path: String) { x.deleteFile(path); if (cut++ == 2) throw java.net.SocketException("reset") } }   // 지워졌는데 응답만 못 받음
+        val p = P(); CopyEngine({ flaky }, {}, p, listOf(1)).delete("a", listOf(x.stat("/d")!!)); assertEquals(0, a.list()!!.size); assertEquals(6, p.files)
+    }
+    @Test fun 링크는_따라_들어가_지우지_않는다() {
+        put(a, "진짜/1", 5); val x = FakeFs(a); val rm = ArrayList<String>()
+        val fs = object : Vfs by x { override fun deleteFile(path: String) { rm += path } }
+        CopyEngine({ fs }, {}, P()).delete("a", listOf(x.stat("/진짜")!!.copy(link = true))); assertEquals(listOf("/진짜"), rm); assertTrue(File(a, "진짜/1").exists())
     }
     @Test fun 일괄_이름() {
         assertEquals(listOf("여행 09.jpg", "여행 10.png"), BatchRename.number(listOf("a.jpg", "b.png"), "여행", 9))

@@ -100,10 +100,11 @@ fun ExplorerScreen(panes: List<Pane>, dual: Boolean, desk: Desk, onExit: () -> U
         Row(Modifier.weight(1f)) {
             panes.take(if (dual) 2 else 1).forEachIndexed { i, p ->
                 if (i > 0) VerticalDivider()
-                PaneView(p, Modifier.weight(1f), dual && i == focus, { focus = i }, { ask = it }, { clip = it },
+                PaneView(p, Modifier.weight(1f), if (!dual) null else if (i == 0) "왼쪽" else "오른쪽", dual && i == focus, { focus = i }, { ask = it }, { clip = it },
                     if (dual) { move -> val o = panes[1 - i]; if (o.path == null) Toast.makeText(ctx, "반대쪽에 폴더를 먼저 여세요", Toast.LENGTH_SHORT).show() else { paste(Clip(p.conn, p.picked(), move), o); p.selected = emptySet() } } else null)
             }
         }
+        JobBar()
         clip?.let { c ->
             Surface(color = MaterialTheme.colorScheme.primaryContainer) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -117,13 +118,54 @@ fun ExplorerScreen(panes: List<Pane>, dual: Boolean, desk: Desk, onExit: () -> U
     ask?.let { a -> Dialogs(a, { ask = it }, { c, p, cl -> start(c, p, cl) }) }
 }
 
+private data class JobRow(val job: Job, val text: String, val part: Float?)
+
+/** 지금 하는 작업이 어디까지 갔는지. 작업 탭에 가지 않아도 보이게 파일 화면 아래에 둔다. */
+@Composable
+private fun JobBar() {
+    val rows by produceState(emptyList<JobRow>()) { while (true) {
+        value = Jobs.list.filter { it.state == Job.State.RUN }.map { JobRow(it, it.note.ifEmpty { it.count }.ifEmpty { "준비 중…" }, it.part) }
+        kotlinx.coroutines.delay(300)
+    } }
+    rows.forEach { r ->
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest) { Column {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(r.job.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(r.text, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.primary)
+                TextButton({ r.job.cancelled = true }) { Text("취소") }
+            }
+            if (r.part != null) LinearProgressIndicator({ r.part }, Modifier.fillMaxWidth(), drawStopIndicator = {}) else LinearProgressIndicator(Modifier.fillMaxWidth())
+        } }
+    }
+}
+
+/** 어느 쪽 창이고 어디를 보고 있는지. 이 기기는 파랑, 다른 서버는 초록. */
+@Composable
+private fun WhereBar(p: Pane, side: String?, active: Boolean, onFocus: () -> Unit) {
+    val server = remember(p.conn, p.tick) { p.connection()?.name }
+    val where = if (p.path == null) null else if (p.conn == null) "이 기기" else "서버: ${server ?: "지워진 서버"}"
+    val text = listOfNotNull(side, where).joinToString(" · ")
+    if (text.isEmpty()) return
+    val color = if (p.path != null && p.conn != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth().background(color.copy(alpha = if (active) 0.32f else 0.12f)).heightIn(min = 40.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (where != null) Icon(painterResource(if (p.conn == null) R.drawable.ic_disk else R.drawable.ic_cloud), null, Modifier.padding(end = 8.dp).size(20.dp), tint = color)
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (p.path != null) {
+            val l = remember(p.all, p.deep, p.hidden, p.query) { p.visible() }
+            val every = l.isNotEmpty() && l.all { it.path in p.selected }
+            if (l.isNotEmpty()) Text(if (every) "선택 해제" else "모두 선택", Modifier.clickable { onFocus(); p.selected = if (every) emptySet() else l.mapTo(HashSet()) { it.path } }.padding(16.dp, 10.dp), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PaneView(p: Pane, mod: Modifier, active: Boolean, onFocus: () -> Unit, ask: (Ask) -> Unit, onClip: (Clip) -> Unit, toOther: ((Boolean) -> Unit)?) {
+private fun PaneView(p: Pane, mod: Modifier, side: String?, active: Boolean, onFocus: () -> Unit, ask: (Ask) -> Unit, onClip: (Clip) -> Unit, toOther: ((Boolean) -> Unit)?) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     Column(mod.fillMaxHeight().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { onFocus() }) {
+        WhereBar(p, side, active, onFocus)
         // 위쪽 막대
         Row(Modifier.fillMaxWidth().background(if (active) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (p.query != null) {
@@ -142,11 +184,11 @@ private fun PaneView(p: Pane, mod: Modifier, active: Boolean, onFocus: () -> Uni
                             @Composable fun item(t: String, f: () -> Unit) = DropdownMenuItem({ Text(t) }, { menu = false; f() })
                             item("새 폴더") { ask(Ask.NewFolder(p)) }
                             item("새로 고침") { p.refresh() }
-                            item("모두 선택") { p.selected = p.shown().mapTo(HashSet()) { it.path } }
                             item("정렬: ${p.sort.label}") { sorting = true }
                             item(if (p.grid) "목록으로 보기" else "격자로 보기") { p.toggleGrid() }
                             item(if (p.hidden) "숨김 파일 감추기" else "숨김 파일 보기") { p.toggleHidden() }
                             item(if ((p.conn to p.path!!) in Core.favorites()) "즐겨찾기 빼기" else "즐겨찾기 추가") { Core.toggleFavorite(p.conn, p.path!!) }
+                            if (p.conn == null) item("휴지통 열기") { p.openTrash() }
                         }
                         DropdownMenu(sorting, { sorting = false }) { Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label) }, { sorting = false; p.sortBy(s) }, trailingIcon = { if (s == p.sort) Icon(Icons.Default.Check, null) }) } }
                     }
@@ -228,7 +270,7 @@ private fun Places(p: Pane, ask: (Ask) -> Unit, onFocus: () -> Unit) {
             val total = f.totalSpace; val free = f.usableSpace
             Place(R.drawable.ic_disk, n, "${Formatter.formatFileSize(ctx, free)} 남음 / ${Formatter.formatFileSize(ctx, total)}", if (total > 0) 1f - free.toFloat() / total else null) { onFocus(); p.go(null, f.path) }
         }
-        item("trash") { Place(R.drawable.ic_zip, "휴지통", "지운 파일을 되돌리거나 비웁니다") { onFocus(); p.openTrash() } }
+        item("trash") { Place(R.drawable.ic_trash, "휴지통", "지운 파일을 되돌리거나 비웁니다") { onFocus(); p.openTrash() } }
         if (favs.isNotEmpty()) head("즐겨찾기")
         items(favs, { "f${it.first}|${it.second}" }) { (c, path) -> Place(R.drawable.ic_folder, Paths.name(path).ifEmpty { "/" }, (conns.find { it.id == c }?.name?.plus("  ") ?: "") + path, onRemove = { Core.toggleFavorite(c, path); ver++ }) { onFocus(); p.go(c, path) } }
     }

@@ -95,8 +95,8 @@ object Trash {
     fun volumes(): List<Pair<String, File>> = Core.ctx.getSystemService(android.os.storage.StorageManager::class.java).storageVolumes
         .filter { it.state == android.os.Environment.MEDIA_MOUNTED }.mapNotNull { v -> v.directory?.let { (if (v.isPrimary) "내장 저장공간" else v.getDescription(Core.ctx) ?: it.name) to it } }
 
-    fun move(path: String) {
-        val root = volumes().map { it.second }.find { path.startsWith(it.path + "/") } ?: throw Refused("휴지통을 쓸 수 없는 위치입니다")
+    fun move(path: String, roots: List<File> = volumes().map { it.second }) {
+        val root = roots.find { path.startsWith(it.path + "/") } ?: throw Refused("휴지통을 쓸 수 없는 위치입니다")
         val d = File(root, "$DIR/${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}")
         if (!File(d, "item").mkdirs()) throw Refused("휴지통을 만들 수 없습니다")
         File(d, "info").writeText(path)

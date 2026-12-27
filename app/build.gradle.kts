@@ -20,8 +20,8 @@ android {
         applicationId = "com.serverus"   // 바꾸면 안 됨: Samba 바이너리 안의 경로와 길이까지 맞춰져 있다
         minSdk = 30
         targetSdk = 35
-        versionCode = 100
-        versionName = "0.1.0"
+        versionCode = 101
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }

@@ -6,7 +6,8 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /** 경로는 어디서나 '/' 로 시작하고 '/' 로 나눈다. 뿌리는 "/". */
-data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long = 0, val time: Long = 0)
+/** link: 다른 폴더를 가리키는 링크. 지울 때 따라 들어가면 안 된다. */
+data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long = 0, val time: Long = 0, val link: Boolean = false)
 
 interface RandomReader : Closeable {
     /** b 를 채우고 읽은 길이를 돌려준다. 파일 끝이 아니면 b.size 와 같다. */
@@ -30,10 +31,12 @@ interface Vfs : Closeable {
     fun rename(from: String, to: String)
     fun setTime(path: String, time: Long) {}
     val canResume: Boolean get() = true
+    /** 폴더를 요청 한 번으로 통째로 지우는 서버인가 */
+    val deletesWhole: Boolean get() = false
     override fun close() {}
 
     fun deleteTree(e: Entry) {
-        if (!e.isDir) return deleteFile(e.path)
+        if (!e.isDir || e.link) return deleteFile(e.path)
         list(e.path).forEach { deleteTree(it) }
         deleteDir(e.path)
     }

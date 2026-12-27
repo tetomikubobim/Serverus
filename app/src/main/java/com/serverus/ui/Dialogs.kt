@@ -52,15 +52,17 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
         }) { Text("폴더는 합치고, 겹치는 파일에만 적용합니다.") }
 
         is Ask.Delete -> {
-            val local = a.pane.conn == null
-            box(if (local) "휴지통으로 보낼까요?" else "완전히 지울까요?", "삭제", onOk = {
-                if (local) work(a.pane) { a.items.forEach { Trash.move(it.path) }; Jobs.scanMedia(a.items.map { it.path }) }
-                else {
-                    val c = a.pane.conn
-                    Jobs.add("삭제: ${Jobs.label(a.items)}") { j -> j.total(0, a.items.size); a.items.forEach { e -> if (j.cancelled) throw java.util.concurrent.CancellationException(); j.file(e.name); Core.fs(c).deleteTree(e); j.fileDone() } }
-                    a.pane.selected = emptySet(); set(null)
-                }
-            }) { Text(Jobs.label(a.items)); if (!local) Text("서버의 파일은 휴지통을 거치지 않아 되돌릴 수 없습니다.", color = MaterialTheme.colorScheme.error) }
+            val c = a.pane.conn
+            fun go(f: () -> Unit) { f(); a.pane.selected = emptySet(); set(null) }
+            if (c == null) box("삭제할까요?", "휴지통으로", onOk = { go { Jobs.trash(a.items) } }, extra = {
+                TextButton({ go { Jobs.delete(null, a.items) } }) { Text("바로 삭제", color = MaterialTheme.colorScheme.error) }
+            }) {
+                Text(Jobs.label(a.items))
+                Text("휴지통으로 보낸 파일은 되돌릴 수 있습니다. 휴지통은 처음 화면(집 모양)이나 오른쪽 위 ⋮ 메뉴에서 엽니다.")
+                Text("바로 삭제하면 되돌릴 수 없습니다.", color = MaterialTheme.colorScheme.error)
+            } else box("완전히 지울까요?", "삭제", onOk = { go { Jobs.delete(c, a.items) } }) {
+                Text(Jobs.label(a.items)); Text("서버의 파일은 휴지통을 거치지 않아 되돌릴 수 없습니다.", color = MaterialTheme.colorScheme.error)
+            }
         }
 
         is Ask.NewFolder -> {
@@ -144,7 +146,7 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
             }
         }
 
-        is Ask.EmptyTrash -> box("휴지통을 비울까요?", "비우기", onOk = { Jobs.add("휴지통 비우기") { j -> val l = Trash.list(); j.total(0, l.size); l.forEach { if (j.cancelled) throw java.util.concurrent.CancellationException(); j.file(it.name); Trash.purge(it); j.fileDone() } }; set(null) }) { Text("되돌릴 수 없습니다.") }
+        is Ask.EmptyTrash -> box("휴지통을 비울까요?", "비우기", onOk = { Jobs.emptyTrash(); set(null) }) { Text("되돌릴 수 없습니다.") }
 
         is Ask.Server -> {
             val c = a.c; val f = a.found
