@@ -1,15 +1,19 @@
 package com.serverus.ui
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,8 +27,15 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.lifecycleScope
 import com.serverus.R
 import com.serverus.core.Core
+import com.serverus.core.Update
 import com.serverus.server.Config
 import com.serverus.server.ServerService
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) = MaterialTheme(darkColorScheme(
+    primary = Color(0xFF6CC3E8), onPrimary = Color(0xFF00344A), primaryContainer = Color(0xFF14506B), onPrimaryContainer = Color(0xFFE4E9ED),
+    secondary = Color(0xFF2BB673), secondaryContainer = Color(0xFF14506B), onSecondaryContainer = Color(0xFFE4E9ED),
+    background = Color(0xFF101418), surface = Color(0xFF101418), surfaceContainer = Color(0xFF171D22), surfaceContainerHigh = Color(0xFF1C2329), surfaceContainerHighest = Color(0xFF1C2329),), content = content)
 
 class MainActivity : ComponentActivity() {
     private lateinit var panes: List<Pane>
@@ -36,18 +47,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(dark, dark)
         panes = listOf(Pane("0", lifecycleScope), Pane("1", lifecycleScope))
         savedInstanceState?.let { b -> panes.forEachIndexed { i, p -> b.getString("p$i")?.let { p.go(b.getString("c$i"), it) } } }
+        fromNotice(intent)
+        Thread { Update.checkQuietly() }.start()
         setContent {
-            MaterialTheme(darkColorScheme(
-                primary = Color(0xFF6CC3E8), onPrimary = Color(0xFF00344A), primaryContainer = Color(0xFF14506B), onPrimaryContainer = Color(0xFFE4E9ED),
-                secondary = Color(0xFF2BB673), secondaryContainer = Color(0xFF14506B), onSecondaryContainer = Color(0xFFE4E9ED),
-                background = Color(0xFF101418), surface = Color(0xFF101418), surfaceContainer = Color(0xFF171D22), surfaceContainerHigh = Color(0xFF1C2329), surfaceContainerHighest = Color(0xFF1C2329),
-            )) { Surface(Modifier.fillMaxSize()) { Root() } }
+            AppTheme { Surface(Modifier.fillMaxSize()) { Root() } }
         }
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); fromNotice(i) }
+
+    /** 새 버전 알림을 눌러 들어왔으면 안내 창을 띄운다 */
+    private fun fromNotice(i: Intent?) {
+        if (i?.getBooleanExtra("update", false) != true) return
+        i.removeExtra("update")
+        if (Update.latest != null) Update.show = true else Thread { if (runCatching { Update.check() }.getOrNull() != null) Update.show = true }.start()
     }
 
     /** '강제 중지' 를 당하면 안드로이드가 자동 복구를 막으므로, 앱을 열 때 켜져 있어야 할 서버를 다시 켠다 */
     override fun onResume() {
         super.onResume()
+        Update.offer()
         if (Config.load(filesDir).enabled) runCatching { ServerService.send(this, ServerService.ACTION_ENSURE) }
     }
 
@@ -58,6 +77,10 @@ class MainActivity : ComponentActivity() {
         var tab by remember { mutableIntStateOf(0) }
         var allowed by remember { mutableStateOf(Environment.isExternalStorageManager()) }
         LifecycleResumeEffect(Unit) { allowed = Environment.isExternalStorageManager(); panes.forEach { it.refresh() }; onPauseOrDispose { } }
+        // 새 버전 알림을 띄우려면 필요하다. 한 번만 묻는다.
+        val push = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        LaunchedEffect(allowed) { if (allowed && Build.VERSION.SDK_INT >= 33 && !Core.flag("askedNotify", false)) { Core.flag("askedNotify", false, true); push.launch(Manifest.permission.POST_NOTIFICATIONS) } }
+        UpdateDialog()
         val wide = LocalConfiguration.current.screenWidthDp >= 840
         val dual = wide && Core.flag("dual", true)
         val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "로컬 서버" to painterResource(R.drawable.ic_disk), "다른 서버" to painterResource(R.drawable.ic_cloud))

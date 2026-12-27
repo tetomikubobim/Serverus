@@ -27,6 +27,50 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
+/** 지울지 묻는다. 탐색기와 뷰어가 같이 쓴다. done 은 지우기를 시작했을 때 부른다. */
+@Composable
+fun DeleteDialog(conn: String?, items: List<Entry>, close: () -> Unit, done: () -> Unit) {
+    val red = MaterialTheme.colorScheme.error
+    fun go(f: () -> Unit) { f(); close(); done() }
+    AlertDialog(close, title = { Text(if (conn == null) "삭제할까요?" else "완전히 지울까요?") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(Jobs.label(items))
+            if (conn == null) Text("휴지통으로 보낸 파일은 되돌릴 수 있습니다. 휴지통은 탐색기 처음 화면(집 모양)이나 ⋮ 메뉴에서 엽니다.")
+            Text(if (conn == null) "바로 삭제하면 되돌릴 수 없습니다." else "서버의 파일은 휴지통을 거치지 않아 되돌릴 수 없습니다.", color = red)
+        }
+    }, confirmButton = {
+        Row {
+            TextButton({ go { Jobs.delete(conn, items) } }) { Text(if (conn == null) "바로 삭제" else "삭제", color = red) }
+            if (conn == null) TextButton({ go { Jobs.trash(items) } }) { Text("휴지통으로") }
+        }
+    }, dismissButton = { TextButton(close) { Text("닫기") } })
+}
+
+@Composable
+fun UpdateDialog() {
+    val r = Update.latest ?: return
+    if (!Update.show) return
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    val s = Update.state; val busy = s is Update.State.Downloading || s is Update.State.Installing
+    AlertDialog({ if (!busy) Update.later() }, title = { Text("새 버전 ${r.version}") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("지금 ${Update.current} · ${Formatter.formatFileSize(ctx, r.size)}", style = MaterialTheme.typography.bodySmall)
+            // 릴리스 설명의 마크다운 기호를 걷어낸다
+            val notes = r.notes.lines().filter { !it.startsWith("SHA-256") }.joinToString("\n") { it.trimStart('#', ' ').replace("**", "").replace("`", "").replace(Regex("^- "), "· ").replace(Regex("""\[([^]]*)]\([^)]*\)"""), "$1") }.trim()
+            Text(notes, Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()))
+            if (com.serverus.server.Config.load(ctx.filesDir).enabled) Text("설치하는 동안 서버가 잠깐 끊깁니다. 파일을 옮기는 중이면 끝난 뒤에 하세요.", color = MaterialTheme.colorScheme.error)
+            when (s) {
+                is Update.State.Downloading -> { LinearProgressIndicator({ s.part }, Modifier.fillMaxWidth()); Text("받는 중 ${(s.part * 100).toInt()}%") }
+                Update.State.Installing -> Text("설치 화면에서 업데이트를 눌러 주세요")
+                is Update.State.Failed -> Text(s.why, color = MaterialTheme.colorScheme.error)
+                Update.State.Idle -> {}
+            }
+        }
+    }, confirmButton = {
+        if (!busy) Button({ scope.launch(Dispatchers.IO) { runCatching { Update.run(ctx.applicationContext, r) }.onFailure { Update.state = if (Update.cancelled) Update.State.Idle else Update.State.Failed(Update.message(it)) } } }) { Text("업데이트") }
+    }, dismissButton = { TextButton({ if (busy) { Update.cancelled = true; Update.state = Update.State.Idle; Update.show = false } else Update.later() }) { Text(if (busy) "취소" else "나중에") } })
+}
+
 @Composable
 fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
     val ctx = LocalContext.current
@@ -51,19 +95,7 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
             TextButton({ set(null); start(a.clip, a.pane, Clash.REPLACE) }) { Text("덮어쓰기") }
         }) { Text("폴더는 합치고, 겹치는 파일에만 적용합니다.") }
 
-        is Ask.Delete -> {
-            val c = a.pane.conn
-            fun go(f: () -> Unit) { f(); a.pane.selected = emptySet(); set(null) }
-            if (c == null) box("삭제할까요?", "휴지통으로", onOk = { go { Jobs.trash(a.items) } }, extra = {
-                TextButton({ go { Jobs.delete(null, a.items) } }) { Text("바로 삭제", color = MaterialTheme.colorScheme.error) }
-            }) {
-                Text(Jobs.label(a.items))
-                Text("휴지통으로 보낸 파일은 되돌릴 수 있습니다. 휴지통은 처음 화면(집 모양)이나 오른쪽 위 ⋮ 메뉴에서 엽니다.")
-                Text("바로 삭제하면 되돌릴 수 없습니다.", color = MaterialTheme.colorScheme.error)
-            } else box("완전히 지울까요?", "삭제", onOk = { go { Jobs.delete(c, a.items) } }) {
-                Text(Jobs.label(a.items)); Text("서버의 파일은 휴지통을 거치지 않아 되돌릴 수 없습니다.", color = MaterialTheme.colorScheme.error)
-            }
-        }
+        is Ask.Delete -> DeleteDialog(a.pane.conn, a.items, { set(null) }) { a.pane.selected = emptySet() }
 
         is Ask.NewFolder -> {
             var n by remember { mutableStateOf("") }

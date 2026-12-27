@@ -13,6 +13,7 @@ import com.serverus.core.CopyEngine
 import com.serverus.core.Core
 import com.serverus.core.Jobs
 import com.serverus.core.StreamProxy
+import com.serverus.core.Subs
 import com.serverus.fs.Entry
 import com.serverus.server.HttpServer
 import java.io.File
@@ -47,9 +48,7 @@ object Open {
 
     /** 영상과 이름이 같은 자막 */
     private fun subs(e: Entry, l: List<Entry>, media: Boolean): List<Entry> {
-        if (!media) return emptyList()
-        val b = e.name.substringBeforeLast('.').lowercase()
-        return l.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in SUBS && it.name.lowercase().startsWith(b) }
+        return if (media) Subs.match(e, l, SUBS) else emptyList()
     }
 
     private fun launch(ctx: Context, u: Uri, mime: String, subs: List<Uri>) {

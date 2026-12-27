@@ -45,7 +45,7 @@
 | 이름 | 라이선스 |
 |---|---|
 | Apache FtpServer, Apache MINA SSHD, Apache Commons Net | Apache-2.0 |
-| smbj, sshj, OkHttp, AndroidX / Jetpack Compose, Kotlin | Apache-2.0 |
+| smbj, sshj, OkHttp, AndroidX / Jetpack Compose / Media3, Kotlin | Apache-2.0 |
 | Rapid7 dcerpc | BSD-3-Clause |
 | Bouncy Castle | MIT 계열 |
 | 7-Zip-JBinding-4Android (7-Zip 포함) | LGPL-2.1 이상 + unRAR 제한 (RAR 압축기를 만드는 데 쓸 수 없음) |

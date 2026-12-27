@@ -1,0 +1,376 @@
+package com.serverus.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.media.AudioManager
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.annotation.OptIn
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import com.serverus.R
+import com.serverus.core.Core
+import com.serverus.fs.Entry
+import com.serverus.fs.Refused
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteBuffer
+import kotlin.math.roundToInt
+
+/** 사진과 영상을 한 화면에서 넘겨 본다. 순서는 탐색기에서 보던 그대로다. */
+class ViewerActivity : ComponentActivity() {
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        val l = list
+        if (l.isEmpty()) return finish()   // 앱이 죽었다 살아나면 넘겨받은 목록이 없다
+        val dark = SystemBarStyle.dark(0); enableEdgeToEdge(dark, dark)
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        WindowCompat.getInsetsController(window, window.decorView).run { systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(WindowInsetsCompat.Type.systemBars()) }
+        setContent { AppTheme { Viewer(conn, l, b?.getInt("at") ?: at, folder, { at = it }) { finish() } } }
+    }
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putInt("at", at) }
+    override fun onDestroy() { super.onDestroy(); if (isFinishing) list = emptyList() }
+
+    companion object {
+        private var conn: String? = null
+        private var list: List<Entry> = emptyList()
+        private var folder: List<Entry> = emptyList()
+        private var at = 0
+
+        fun isImage(e: Entry) = !e.isDir && Open.mime(e.name).let { it.startsWith("image/") && it != "image/svg+xml" }
+        fun isVideo(e: Entry) = !e.isDir && Open.mime(e.name).startsWith("video/")
+
+        /** shown: 화면에 보이던 순서, folder: 자막을 찾을 폴더 내용. 볼 수 없는 파일이면 false */
+        fun show(ctx: Context, conn: String?, shown: List<Entry>, e: Entry, folder: List<Entry>): Boolean {
+            if (!isImage(e) && !isVideo(e)) return false
+            list = shown.filter { isImage(it) || isVideo(it) }; this.conn = conn; this.folder = folder
+            at = list.indexOfFirst { it.path == e.path }.coerceAtLeast(0)
+            ctx.startActivity(Intent(ctx, ViewerActivity::class.java))
+            return true
+        }
+    }
+}
+
+private val BAR = Color(0xD9101418)
+
+@Composable
+private fun Viewer(conn: String?, first: List<Entry>, start: Int, folder: List<Entry>, onPage: (Int) -> Unit, close: () -> Unit) {
+    val act = LocalContext.current as Activity
+    val scope = rememberCoroutineScope()
+    val items = remember { mutableStateListOf<Entry>().apply { addAll(first) } }
+    val pager = rememberPagerState(start.coerceIn(first.indices)) { items.size }
+    val play = remember { Play(act.applicationContext, conn, folder, scope) }
+    val turns = remember { mutableStateMapOf<String, Int>() }
+    var bars by remember { mutableStateOf(ViewerActivity.isVideo(first[start.coerceIn(first.indices)])) }
+    var touched by remember { mutableIntStateOf(0) }
+    var zoomed by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
+    var fit by remember { mutableIntStateOf(0) }
+    var note by remember { mutableStateOf("") }
+    var ask by remember { mutableStateOf(false) }
+    var barH by remember { mutableIntStateOf(0) }
+    var auto by remember { mutableStateOf(Core.flag("autoNext", true)) }
+    val e = items.getOrNull(pager.settledPage) ?: return
+    val video = ViewerActivity.isVideo(e)
+
+    fun step(d: Int) {
+        val t = pager.settledPage + d
+        if (t in items.indices) scope.launch { pager.animateScrollToPage(t) } else note = if (d > 0) "마지막입니다" else "처음입니다"
+    }
+    fun turn() {
+        if (!video) turns[e.path] = ((turns[e.path] ?: 0) + 1) % 4
+        else act.requestedOrientation = if (act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+    play.onNote = { note = it }
+    play.onEnd = {
+        // 드라마를 이어 보게 다음 영상으로. 사이에 낀 사진은 건너뛴다.
+        val n = (pager.settledPage + 1..items.lastIndex).firstOrNull { ViewerActivity.isVideo(items[it]) }
+        if (auto && n != null) scope.launch { pager.scrollToPage(n) } else bars = true
+    }
+
+    LaunchedEffect(e.path) { onPage(pager.settledPage); zoomed = false; if (video) play.open(e) else play.close() }
+    LaunchedEffect(play.playing, video) { if (play.playing && video) act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    LaunchedEffect(video) { while (video) { delay(400); play.tick() } }
+    LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2500); note = "" } }
+    // 재생 중에는 잠시 뒤 메뉴를 숨긴다
+    LaunchedEffect(bars, touched, play.playing, video) { if (bars && video && play.playing) { delay(4000); bars = false } }
+    LifecycleStartEffect(Unit) { onStopOrDispose { play.save(); play.player.pause() } }
+    DisposableEffect(Unit) { onDispose { play.release() } }
+    BackHandler(locked) { note = "잠겨 있습니다. 화면을 눌러 자물쇠를 푸세요." }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, pageSpacing = 12.dp, userScrollEnabled = !zoomed && !locked, key = { items[it].path }) { n ->
+            val x = items[n]; val current = pager.settledPage == n
+            if (ViewerActivity.isVideo(x)) VideoPage(play, current && play.entry == x, fit, locked, if (bars && !locked) barH else 0, { note = it }) { bars = !bars; touched++ }
+            else ImagePage(conn, x, turns[x.path] ?: 0, current, { if (current) zoomed = it }) { bars = !bars }
+        }
+        if (video && play.waiting && play.error.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.Center))
+        if (note.isNotEmpty()) Text(note, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 80.dp).background(BAR, RoundedCornerShape(10.dp)).padding(16.dp, 8.dp), Color.White)
+        if (video && play.error.isNotEmpty()) Column(Modifier.align(Alignment.Center).padding(24.dp).background(BAR, RoundedCornerShape(14.dp)).padding(20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            Text(play.error, color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedButton({ play.open(e) }) { Text("다시 시도") }; Button({ Open.open(act, conn, e, folder) }) { Text("다른 앱으로 열기") } }
+        }
+
+        if (bars && locked) FilledTonalButton({ locked = false; touched++ }, Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(24.dp)) { Icon(Icons.Default.Lock, null); Spacer(Modifier.width(8.dp)); Text("잠금 풀기") }
+        if (bars && !locked) {
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(BAR).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "닫기", tint = Color.White) }
+                Text(e.name, Modifier.weight(1f).padding(horizontal = 6.dp), Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${pager.settledPage + 1}/${items.size}", Modifier.padding(horizontal = 8.dp), MaterialTheme.colorScheme.primary)
+                IconButton({ turn(); touched++ }) { Icon(painterResource(R.drawable.ic_rotate), if (video) "화면 돌리기" else "사진 돌리기", tint = Color.White) }
+                IconButton({ ask = true }) { Icon(Icons.Default.Delete, "삭제", tint = Color.White) }
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "메뉴", tint = Color.White) }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("다른 앱으로 열기") }, { menu = false; play.player.pause(); Open.open(act, conn, e, folder) })
+                        if (conn == null) DropdownMenuItem({ Text("공유") }, { menu = false; Open.share(act, listOf(e)) })
+                        DropdownMenuItem({ Text("영상이 끝나면 다음 영상 재생") }, { auto = !auto; Core.flag("autoNext", true, auto) }, trailingIcon = { if (auto) Icon(Icons.Default.Check, "켜짐") })
+                    }
+                }
+            }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { barH = it.height }.background(BAR).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = 14.dp)) {
+                if (video) VideoBar(play, { touched++ }, ::step, { locked = true; bars = false; note = "잠갔습니다" }) { fit = (fit + 1) % 3; note = listOf("화면에 맞춤", "꽉 채우기", "늘리기")[fit]; touched++ }
+                else if (items.size > 1) {
+                    var drag by remember { mutableStateOf<Float?>(null) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ step(-1) }) { Icon(painterResource(R.drawable.ic_prev), "이전", tint = Color.White) }
+                        Slider(drag ?: pager.currentPage.toFloat(), { drag = it }, Modifier.weight(1f), valueRange = 0f..items.lastIndex.toFloat(), onValueChangeFinished = { drag?.let { d -> scope.launch { pager.scrollToPage(d.roundToInt()) } }; drag = null })
+                        Text(drag?.let { "${it.roundToInt() + 1}" } ?: "", Modifier.widthIn(min = 36.dp).padding(horizontal = 6.dp), Color.White)
+                        IconButton({ step(1) }) { Icon(painterResource(R.drawable.ic_next), "다음", tint = Color.White) }
+                    }
+                }
+            }
+        }
+    }
+    if (ask) DeleteDialog(conn, listOf(e), { ask = false }) {
+        if (video) play.close()
+        if (items.size == 1) close() else items.remove(e)
+    }
+}
+
+/** 아래쪽 재생 막대 */
+@Composable
+private fun VideoBar(play: Play, touch: () -> Unit, step: (Int) -> Unit, lock: () -> Unit, fit: () -> Unit) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(Play.clock(drag?.toLong() ?: play.at), color = Color.White)
+        Slider(drag ?: play.at.toFloat().coerceIn(0f, maxOf(1f, play.total.toFloat())), { drag = it; touch() }, Modifier.weight(1f).padding(horizontal = 12.dp), enabled = play.total > 0, valueRange = 0f..maxOf(1f, play.total.toFloat()), onValueChangeFinished = { drag?.let { play.seek(it.toLong()) }; drag = null })
+        Text(Play.clock(play.total), color = Color.White)
+    }
+    val buttons = @Composable {
+        IconButton({ step(-1) }) { Icon(painterResource(R.drawable.ic_prev), "이전", tint = Color.White) }
+        IconButton({ play.toggle(); touch() }, Modifier.padding(horizontal = 18.dp).size(56.dp)) { Icon(if (play.playing) painterResource(R.drawable.ic_pause) else androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Default.PlayArrow), if (play.playing) "일시 정지" else "재생", Modifier.size(40.dp), Color.White) }
+        IconButton({ step(1) }) { Icon(painterResource(R.drawable.ic_next), "다음", tint = Color.White) }
+    }
+    val tools = @Composable {
+        Picker("자막", play.choices(C.TRACK_TYPE_TEXT), touch)
+        Picker("소리", play.choices(C.TRACK_TYPE_AUDIO).takeIf { it.size > 1 }.orEmpty(), touch)
+        Picker("배속 ${"%.2f".format(play.speed).trimEnd('0').trimEnd('.')}x", listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).map { s -> Play.Choice("${s}x", s == play.speed) { play.rate(s) } }, touch)
+        TextButton(fit) { Text("비율") }
+        TextButton(lock) { Text("잠금") }
+    }
+    // 가로로 넓으면 한 줄로 합쳐 영상을 덜 가린다
+    if (LocalConfiguration.current.screenWidthDp >= 600) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.weight(1f)); buttons(); Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.End) { tools() }
+    } else {
+        Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) { buttons() }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.Center) { tools() }
+    }
+}
+
+@Composable
+private fun Picker(name: String, l: List<Play.Choice>, touch: () -> Unit) {
+    if (l.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    // 고르는 동안 메뉴가 사라지지 않게 한다
+    LaunchedEffect(open) { while (open) { touch(); delay(2000) } }
+    Box {
+        TextButton({ open = true }) { Text(name) }
+        DropdownMenu(open, { open = false }) { l.forEach { c -> DropdownMenuItem({ Text(c.label) }, { open = false; c.pick() }, trailingIcon = { if (c.on) Icon(Icons.Default.Check, "선택됨") }) } }
+    }
+}
+
+/** 두 번 탭: 왼쪽 10초 뒤로, 오른쪽 10초 앞으로, 가운데 멈춤. 위아래로 밀기: 왼쪽 밝기, 오른쪽 음량. */
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: Int, note: (String) -> Unit, onTap: () -> Unit) {
+    val act = LocalContext.current as Activity
+    val tap by rememberUpdatedState(onTap); val say by rememberUpdatedState(note)
+    Box(Modifier.fillMaxSize().clipToBounds()
+        .pointerInput(on, locked) {
+            detectTapGestures(onDoubleTap = if (!on || locked) null else ({ o ->
+                when { o.x < size.width * .35f -> { play.seek(play.player.currentPosition - 10_000); say("−10초") }; o.x > size.width * .65f -> { play.seek(play.player.currentPosition + 10_000); say("+10초") }; else -> play.toggle() }
+            })) { tap() }
+        }
+        .pointerInput(on, locked) {
+            if (!on || locked) return@pointerInput
+            val am = act.getSystemService(AudioManager::class.java); val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            var left = false; var v = 0f; var ok = false
+            detectVerticalDragGestures(onDragStart = { o ->
+                // 맨 위와 맨 아래는 시스템 막대를 꺼내는 자리라 비워 둔다
+                ok = o.y > size.height * .08f && o.y < size.height * .92f
+                left = o.x < size.width / 2
+                v = if (!left) am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+                    else act.window.attributes.screenBrightness.takeIf { it >= 0 } ?: (Settings.System.getInt(act.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
+            }) { c, d ->
+                if (!ok) return@detectVerticalDragGestures
+                c.consume(); v = (v - d / (size.height * .7f)).coerceIn(0f, 1f)
+                if (left) act.window.attributes = act.window.attributes.apply { screenBrightness = v.coerceAtLeast(.01f) } else am.setStreamVolume(AudioManager.STREAM_MUSIC, (v * max).roundToInt(), 0)
+                say((if (left) "밝기 " else "음량 ") + "${(v * 100).roundToInt()}%")
+            }
+        }, Alignment.Center) {
+        if (on) AndroidView({ c ->
+            PlayerView(c).apply {
+                useController = false; isClickable = false; setShutterBackgroundColor(android.graphics.Color.BLACK)
+                subtitleView?.setStyle(CaptionStyleCompat(android.graphics.Color.WHITE, 0, 0, CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null))
+            }
+        }, Modifier.fillMaxSize(), onRelease = { it.player = null }) { v ->
+            v.player = play.player
+            v.resizeMode = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL)[fit]
+            // 막대가 나와 있으면 자막을 그 위로 올린다
+            val vs = play.player.videoSize; val full = v.height.toFloat().coerceAtLeast(1f)
+            val h = if (fit == 0 && vs.width > 0) minOf(full, v.width * vs.height / (vs.width * 1f)) else full
+            v.subtitleView?.setBottomPaddingFraction((.08f + (bar - (full - h) / 2).coerceAtLeast(0f) / h.coerceAtLeast(1f)).coerceAtMost(.7f))
+        } else Icon(painterResource(R.drawable.ic_video), null, Modifier.size(72.dp), Color.DarkGray)
+    }
+}
+
+private val gate = Semaphore(3)
+private const val MAX = 4096   // 이보다 크면 화면에 못 올리는 기기가 있다
+
+private suspend fun picture(conn: String?, e: Entry): Drawable = gate.withPermit { withContext(Dispatchers.IO) {
+    val src = if (conn == null) ImageDecoder.createSource(File(e.path)) else {
+        if (e.size > 150_000_000) throw Refused("너무 큰 사진입니다. 다른 앱으로 열어 보세요.")
+        ImageDecoder.createSource(ByteBuffer.wrap(Core.again(conn) { fs -> fs.read(e.path).use { i ->
+            val o = java.io.ByteArrayOutputStream(maxOf(1024, e.size.toInt())); val b = ByteArray(1 shl 17)
+            while (true) { ensureActive(); val n = i.read(b); if (n < 0) break; o.write(b, 0, n) }
+            o.toByteArray()
+        } }))
+    }
+    ImageDecoder.decodeDrawable(src) { d, info, _ -> var n = 1; while (maxOf(info.size.width, info.size.height) / n > MAX) n *= 2; d.setTargetSampleSize(n) }
+} }
+
+@Composable
+private fun ImagePage(conn: String?, e: Entry, turn: Int, current: Boolean, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
+    var again by remember { mutableIntStateOf(0) }
+    val r by produceState<Result<Drawable>?>(null, e.path, again) {
+        value = null
+        value = try { Result.success(picture(conn, e)) } catch (x: CancellationException) { throw x } catch (x: Throwable) { Result.failure(x) }
+    }
+    val d = r?.getOrNull()
+    if (d == null) return Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onTap() } }, Alignment.Center) {
+        val x = r?.exceptionOrNull()
+        if (x == null) CircularProgressIndicator() else Column(Modifier.padding(24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            Text(if (x is ImageDecoder.DecodeException) "읽을 수 없는 사진입니다" else Core.message(x), color = Color.LightGray)
+            OutlinedButton({ again++ }) { Text("다시 시도") }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val w = constraints.maxWidth; val h = constraints.maxHeight; val side = turn % 2 == 1
+        val iw = d.intrinsicWidth.coerceAtLeast(1); val ih = d.intrinsicHeight.coerceAtLeast(1)
+        val s = minOf(w / (if (side) ih else iw).toFloat(), h / (if (side) iw else ih).toFloat())
+        Zoomable(current, w, h, turn, (if (side) ih else iw) * s, (if (side) iw else ih) * s, onZoom, onTap) {
+            // 돌린 사진도 원래 모양 그대로 그린 다음 돌린다
+            val m = with(LocalDensity.current) { Modifier.requiredSize((iw * s).toDp(), (ih * s).toDp()) }.graphicsLayer { rotationZ = turn * 90f }
+            if (d is BitmapDrawable) Image(remember(d) { d.bitmap.asImageBitmap() }, e.name, m, contentScale = ContentScale.FillBounds)
+            else AndroidView({ ImageView(it) }, m) { v -> v.setImageDrawable(d); (d as? AnimatedImageDrawable)?.let { if (current) it.start() else it.stop() } }
+        }
+    }
+}
+
+/** 두 손가락 확대, 두 번 탭 확대, 확대 중 이동 (Gemi Viewer 와 같은 방식) */
+@Composable
+private fun Zoomable(current: Boolean, w: Int, h: Int, turn: Int, cw: Float, ch: Float, onZoom: (Boolean) -> Unit, onTap: () -> Unit, content: @Composable () -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var off by remember { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    val tap by rememberUpdatedState(onTap); val zoom by rememberUpdatedState(onZoom)
+    fun clamp(o: Offset, s: Float): Offset { val x = (cw * s - w).coerceAtLeast(0f) / 2; val y = (ch * s - h).coerceAtLeast(0f) / 2; return Offset(o.x.coerceIn(-x, x), o.y.coerceIn(-y, y)) }
+    fun set(s: Float, center: Offset, pan: Offset) {
+        val n = s.coerceIn(1f, 8f); val c = center - Offset(w / 2f, h / 2f)
+        off = clamp((off - c) * (n / scale) + c + pan, n); scale = n; zoom(n > 1.01f)
+    }
+    LaunchedEffect(current, turn, w, h) { scale = 1f; off = Offset.Zero; if (current) zoom(false) }
+    Box(Modifier.fillMaxSize().clipToBounds()
+        .pointerInput(w, h, turn) { detectTapGestures(onDoubleTap = { p -> val to = if (scale > 1.01f) 1f else 2.5f; scope.launch { animate(scale, to) { v, _ -> set(v, p, Offset.Zero) } } }) { tap() } }
+        .pointerInput(w, h, turn) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var panning = false; var moved = Offset.Zero
+                do {
+                    val e = awaitPointerEvent(); val pan = e.calculatePan(); val fingers = e.changes.count { it.pressed }
+                    if (fingers >= 2) { set(scale * e.calculateZoom(), e.calculateCentroid(), pan); panning = true; e.changes.forEach { if (it.positionChanged()) it.consume() } }
+                    else if (fingers == 1 && scale > 1.01f) {
+                        moved += pan; if (!panning && moved.getDistance() > viewConfiguration.touchSlop) panning = true
+                        if (panning) { off = clamp(off + pan, scale); e.changes.forEach { it.consume() } }
+                    }
+                } while (e.changes.any { it.pressed })
+            }
+        }, Alignment.Center) {
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y }, Alignment.Center) { content() }
+    }
+}

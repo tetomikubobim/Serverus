@@ -10,7 +10,8 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 class BlockStreamTest {
-    private val data = ByteArray(40_000_123).also { java.util.Random(7).nextBytes(it) }
+    // 테스트마다 새로 만들면 아직 안 끝난 읽기 스레드가 붙잡고 있어 메모리가 모자란다
+    private companion object { val data = ByteArray(40_000_123).also { java.util.Random(7).nextBytes(it) } }
     private val fetched = AtomicLong(); private val opens = AtomicInteger(); private val resets = AtomicInteger()
     private fun stream(delay: Long = 0, fail: (Int) -> Exception? = { null }): BlockStream { val calls = AtomicInteger()
         return BlockStream(data.size.toLong(), { opens.incrementAndGet(); object : RandomReader {

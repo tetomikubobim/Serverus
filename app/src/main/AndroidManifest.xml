@@ -35,6 +35,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.ViewerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density" />
+
+        <service android:name=".core.UpdateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".core.InstallReceiver" android:exported="false" />
+
         <!-- 탐색기 화면이 죽어도 서버는 살아 있도록 프로세스를 나눈다 -->
         <service
             android:name=".server.ServerService"

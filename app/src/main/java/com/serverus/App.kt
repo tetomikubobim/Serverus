@@ -8,6 +8,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         com.serverus.core.Core.init(this)
+        runCatching { com.serverus.core.Update.schedule(this) }
         // 안드로이드에 든 "BC" 는 기능이 빠진 판이라 SSH 가 안 된다. 순서는 맨 뒤로 두어 기본 TLS 는 그대로 쓴다.
         Security.removeProvider("BC")
         Security.addProvider(BouncyCastleProvider())
