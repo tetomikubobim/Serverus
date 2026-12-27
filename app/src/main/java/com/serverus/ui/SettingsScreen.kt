@@ -1,0 +1,143 @@
+package com.serverus.ui
+
+import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.serverus.core.Core
+import com.serverus.core.Update
+import com.serverus.server.Config
+import com.serverus.server.ServerService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 넓은 화면에서 창을 둘로 나눌지. 바꾸면 바로 반영되도록 상태로 둔다. */
+object Look { private var on by mutableStateOf(Core.flag("dual", true)); var dual: Boolean get() = on; set(v) { on = v; Core.flag("dual", true, v) } }
+
+/** 설정은 모두 여기서 바꾼다. 로컬 서버 탭은 켜고 끄기와 상태만 보여 준다. */
+@SuppressLint("BatteryLife")
+@Composable
+fun SettingsScreen(panes: List<Pane>) {
+    val ctx = LocalContext.current
+    val active = rememberStatus()?.optBoolean("active") == true
+    var cfg by remember { mutableStateOf(Config.load(ctx.filesDir)) }
+    var user by remember { mutableStateOf(cfg.user) }
+    var pass by remember { mutableStateOf(cfg.password) }
+    // 알림에서 서버를 끄는 등 다른 곳에서 바뀐 값을 덮어쓰지 않도록 저장할 때마다 새로 읽는다
+    fun change(f: (Config) -> Config) { val c = f(Config.load(ctx.filesDir)); Config.save(ctx.filesDir, c); cfg = c; if (active) ServerService.send(ctx, ServerService.ACTION_RELOAD) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("설정", style = MaterialTheme.typography.headlineMedium)
+
+        Section("사진과 영상") {
+            With("영상 열기", OpenWith.VIDEO)
+            With("사진 열기", OpenWith.IMAGE)
+            Text("기본 앱은 이 기기에서 그 형식에 정해 둔 앱입니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            var next by remember { mutableStateOf(Core.flag("autoNext", true)) }
+            Toggle("다음 영상 이어서 재생", "내장 플레이어에서 영상이 끝나면 다음 영상을 틉니다", next) { next = it; Core.flag("autoNext", true, it) }
+        }
+
+        Section("탐색기") {
+            if (LocalConfiguration.current.screenWidthDp >= 840) Toggle("두 창으로 보기", "왼쪽과 오른쪽에 다른 폴더를 엽니다", Look.dual) { Look.dual = it }
+            Toggle("숨은 파일 보기", "이름이 점(.)으로 시작하는 파일", panes.all { it.hidden }) { v -> panes.forEach { if (it.hidden != v) it.toggleHidden() } }
+        }
+
+        Section("서버 계정") {
+            OutlinedTextField(user, { user = it.filter { c -> c.isLetterOrDigit() || c in "._-" } }, label = { Text("아이디") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(pass, { pass = it.filter { c -> c.code >= 32 } }, label = { Text("비밀번호") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            if (user.trim() != cfg.user || pass != cfg.password) Button(enabled = user.isNotBlank() && pass.isNotEmpty(), onClick = {
+                change { it.copy(user = user.trim(), password = pass) }
+            }) { Text("저장") }
+        }
+
+        Section("서버 종류") {
+            Kind("SMB", "PC 드라이브 연결용 · 서버를 켜면 같이 켜짐", cfg.smbPort, true, null) { v -> change({ it.copy(smbPort = v) }) }
+            Kind("HTTP / WebDAV", "브라우저, 휴대폰 앱", cfg.httpPort, cfg.http, { v -> change({ it.copy(http = v) }) }) { v -> change({ it.copy(httpPort = v) }) }
+            Kind("SFTP", "암호화 전송", cfg.sftpPort, cfg.sftp, { v -> change({ it.copy(sftp = v) }) }) { v -> change({ it.copy(sftpPort = v) }) }
+            Kind("FTP / FTPS", "일반 FTP 는 비밀번호가 암호화되지 않음", cfg.ftpPort, cfg.ftp, { v -> change({ it.copy(ftp = v) }) }) { v -> change({ it.copy(ftpPort = v) }) }
+            Kind("DLNA", "켜면 같은 네트워크의 누구나 로그인 없이 사진·영상을 볼 수 있음", null, cfg.dlna, { v -> change({ it.copy(dlna = v) }) }) {}
+        }
+
+        Section("권한") {
+            var files by remember { mutableStateOf(false) }; var battery by remember { mutableStateOf(false) }; var notice by remember { mutableStateOf(false) }
+            LifecycleResumeEffect(Unit) {
+                files = Environment.isExternalStorageManager()
+                battery = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+                notice = ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+                onPauseOrDispose { }
+            }
+            fun open(action: String) = ctx.startActivity(Intent(action, Uri.parse("package:" + ctx.packageName)))
+            Allow("모든 파일 접근", "파일을 보고 공유하는 데 필요", files) { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) }
+            Allow("배터리 최적화 제외", "화면이 꺼져도 서버가 안 끊기게", battery) { open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) }
+            Allow("알림", "서버 상태와 새 버전 알림", notice) { ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }
+        }
+
+        Section("앱") {
+            val scope = rememberCoroutineScope()
+            var said by remember { mutableStateOf("") }
+            var auto by remember { mutableStateOf(Update.auto) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { Text("Serverus ${Update.current}"); if (said.isNotEmpty()) Text(said, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Button({ said = "확인하는 중…"; scope.launch {
+                    val r = withContext(Dispatchers.IO) { runCatching { Update.check() } }
+                    said = r.exceptionOrNull()?.let { "확인하지 못했습니다: " + Update.message(it) } ?: if (r.getOrNull() == null) "최신 버전입니다" else { Update.show = true; "새 버전 ${r.getOrNull()!!.version}" }
+                } }, enabled = said != "확인하는 중…") { Text("업데이트 확인") }
+            }
+            Toggle("새 버전 알림", "하루에 한 번 확인합니다", auto) { auto = it; Update.auto = it }
+        }
+    }
+}
+
+@Composable
+private fun With(title: String, key: String) {
+    var now by remember { mutableStateOf(OpenWith.get(key)) }
+    Text(title)
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        OpenWith.entries.forEachIndexed { i, w -> SegmentedButton(now == w, { now = w; Core.num(key, i) }, SegmentedButtonDefaults.itemShape(i, OpenWith.entries.size)) { Text(w.label, maxLines = 1) } }
+    }
+}
+
+@Composable
+private fun Line(title: String, note: String, end: @Composable () -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.weight(1f)) { Text(title); Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    end()
+}
+
+@Composable
+private fun Toggle(title: String, note: String, on: Boolean, set: (Boolean) -> Unit) = Line(title, note) { Switch(on, set) }
+
+@Composable
+private fun Allow(title: String, note: String, ok: Boolean, ask: () -> Unit) = Line(title, note) { if (ok) Text("허용됨", color = MaterialTheme.colorScheme.secondary) else Button(ask) { Text("허용하기") } }
+
+@Composable
+private fun Kind(name: String, note: String, port: Int?, on: Boolean, onToggle: ((Boolean) -> Unit)?, onPort: (Int) -> Unit) {
+    var text by remember(port) { mutableStateOf("${port ?: ""}") }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(name)
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (port != null) {
+            val p = text.toIntOrNull()?.takeIf { it in 1024..65535 }
+            if (text != "$port") TextButton({ onPort(p!!) }, enabled = p != null) { Text("적용") }
+            OutlinedTextField(text, { text = it.filter(Char::isDigit).take(5) }, label = { Text("포트") }, isError = p == null, singleLine = true, modifier = Modifier.width(110.dp))
+        }
+        if (onToggle != null) Switch(on, onToggle) else Spacer(Modifier.width(52.dp))   // 끌 수 없는 것은 스위치를 두지 않고 자리만 맞춘다
+    }
+}

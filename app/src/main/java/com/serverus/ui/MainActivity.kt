@@ -15,11 +15,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -82,8 +85,8 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(allowed) { if (allowed && Build.VERSION.SDK_INT >= 33 && !Core.flag("askedNotify", false)) { Core.flag("askedNotify", false, true); push.launch(Manifest.permission.POST_NOTIFICATIONS) } }
         UpdateDialog()
         val wide = LocalConfiguration.current.screenWidthDp >= 840
-        val dual = wide && Core.flag("dual", true)
-        val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "로컬 서버" to painterResource(R.drawable.ic_disk), "다른 서버" to painterResource(R.drawable.ic_cloud))
+        val dual = wide && Look.dual
+        val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "로컬 서버" to painterResource(R.drawable.ic_disk), "다른 서버" to painterResource(R.drawable.ic_cloud), "설정" to rememberVectorPainter(Icons.Default.Settings))
         val body: @Composable (Modifier) -> Unit = { m -> Box(m) { when (tab) {
             0 -> if (allowed) ExplorerScreen(panes, dual, desk) { moveTaskToBack(true) } else Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 Text("파일을 보려면 '모든 파일 접근' 권한이 필요합니다.")
@@ -94,7 +97,8 @@ class MainActivity : ComponentActivity() {
                 ServersScreen(if (!dual) "누르면 파일 탭에서 열립니다" else "누르면 파일 탭의 ${if (desk.focus == 0) "왼쪽" else "오른쪽"} 창에서 열립니다") { c -> panes[if (dual) desk.focus else 0].go(c.id, c.path); tab = 0 }
             }
             1 -> JobsScreen()
-            else -> ServerScreen()
+            4 -> { BackHandler { tab = 0 }; SettingsScreen(panes) }
+            else -> ServerScreen { tab = 4 }
         } } }
         if (wide) Row(Modifier.fillMaxSize().safeDrawingPadding()) {
             NavigationRail { Spacer(Modifier.weight(1f)); tabs.forEachIndexed { i, (t, ic) -> NavigationRailItem(tab == i, { tab = i }, { Icon(ic, null) }, label = { Text(t) }) }; Spacer(Modifier.weight(1f)) }

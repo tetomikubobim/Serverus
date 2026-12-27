@@ -211,7 +211,7 @@ private fun PaneView(p: Pane, mod: Modifier, side: String?, active: Boolean, onF
                         e.isDir -> p.go(p.conn, e.path)
                         Archive.isArchive(e.name) && p.conn == null -> ask(Ask.Unzip(e, ""))
                         ViewerActivity.show(ctx, p.conn, p.shown(), e, p.all) -> {}
-                        else -> Open.open(ctx, p.conn, e, p.all)
+                        else -> Open.open(ctx, p.conn, e, p.all, OpenWith.of(e) == OpenWith.ASK)
                     }
                 }
             }
@@ -231,7 +231,7 @@ private fun PaneView(p: Pane, mod: Modifier, side: String?, active: Boolean, onF
                         act("압축") { ask(Ask.Zip(p, l)) }
                         if (l.none { it.isDir }) act("공유") { Open.share(ctx, l) }
                     }
-                    l.singleOrNull()?.takeIf { !it.isDir }?.let { e -> act("다른 앱으로 열기") { Open.open(ctx, p.conn, e, p.all) } }
+                    l.singleOrNull()?.takeIf { !it.isDir }?.let { e -> act("다른 앱으로 열기") { Open.open(ctx, p.conn, e, p.all, true) } }
                     act("정보") { ask(Ask.Info(p, l)) }
                 }
             }

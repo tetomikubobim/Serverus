@@ -103,10 +103,10 @@ class ViewerActivity : ComponentActivity() {
         fun isImage(e: Entry) = !e.isDir && Open.mime(e.name).let { it.startsWith("image/") && it != "image/svg+xml" }
         fun isVideo(e: Entry) = !e.isDir && Open.mime(e.name).startsWith("video/")
 
-        /** shown: 화면에 보이던 순서, folder: 자막을 찾을 폴더 내용. 볼 수 없는 파일이면 false */
+        /** shown: 화면에 보이던 순서, folder: 자막을 찾을 폴더 내용. 볼 수 없거나 다른 앱으로 열기로 한 파일이면 false */
         fun show(ctx: Context, conn: String?, shown: List<Entry>, e: Entry, folder: List<Entry>): Boolean {
-            if (!isImage(e) && !isVideo(e)) return false
-            list = shown.filter { isImage(it) || isVideo(it) }; this.conn = conn; this.folder = folder
+            if (OpenWith.of(e) != OpenWith.INSIDE) return false
+            list = shown.filter { OpenWith.of(it) == OpenWith.INSIDE }; this.conn = conn; this.folder = folder
             at = list.indexOfFirst { it.path == e.path }.coerceAtLeast(0)
             ctx.startActivity(Intent(ctx, ViewerActivity::class.java))
             return true
@@ -171,7 +171,7 @@ private fun Viewer(conn: String?, first: List<Entry>, start: Int, folder: List<E
         if (note.isNotEmpty()) Text(note, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 80.dp).background(BAR, RoundedCornerShape(10.dp)).padding(16.dp, 8.dp), Color.White)
         if (video && play.error.isNotEmpty()) Column(Modifier.align(Alignment.Center).padding(24.dp).background(BAR, RoundedCornerShape(14.dp)).padding(20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             Text(play.error, color = Color.White)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedButton({ play.open(e) }) { Text("다시 시도") }; Button({ Open.open(act, conn, e, folder) }) { Text("다른 앱으로 열기") } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedButton({ play.open(e) }) { Text("다시 시도") }; Button({ Open.open(act, conn, e, folder, true) }) { Text("다른 앱으로 열기") } }
         }
 
         if (bars && locked) FilledTonalButton({ locked = false; touched++ }, Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(24.dp)) { Icon(Icons.Default.Lock, null); Spacer(Modifier.width(8.dp)); Text("잠금 풀기") }
@@ -186,7 +186,7 @@ private fun Viewer(conn: String?, first: List<Entry>, start: Int, folder: List<E
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "메뉴", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Text("다른 앱으로 열기") }, { menu = false; play.player.pause(); Open.open(act, conn, e, folder) })
+                        DropdownMenuItem({ Text("다른 앱으로 열기") }, { menu = false; play.player.pause(); Open.open(act, conn, e, folder, true) })
                         if (conn == null) DropdownMenuItem({ Text("공유") }, { menu = false; Open.share(act, listOf(e)) })
                         DropdownMenuItem({ Text("영상이 끝나면 다음 영상 재생") }, { auto = !auto; Core.flag("autoNext", true, auto) }, trailingIcon = { if (auto) Icon(Icons.Default.Check, "켜짐") })
                     }
