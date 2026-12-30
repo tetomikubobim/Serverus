@@ -14,8 +14,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.lifecycleScope
@@ -89,7 +94,7 @@ class MainActivity : ComponentActivity() {
         val wide = LocalConfiguration.current.screenWidthDp >= 840
         val dual = wide && Look.dual
         val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "로컬 서버" to painterResource(R.drawable.ic_disk), "다른 서버" to painterResource(R.drawable.ic_cloud), "설정" to rememberVectorPainter(Icons.Default.Settings))
-        val body: @Composable (Modifier) -> Unit = { m -> Box(m) { when (tab) {
+        val body: @Composable (Modifier) -> Unit = { m -> Column(m) { Box(Modifier.weight(1f)) { when (tab) {
             0 -> if (allowed) ExplorerScreen(panes, dual, desk) { moveTaskToBack(true) } else Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 Text("파일을 보려면 '모든 파일 접근' 권한이 필요합니다.")
                 Button({ startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }) { Text("허용하기") }
@@ -101,7 +106,7 @@ class MainActivity : ComponentActivity() {
             1 -> JobsScreen()
             4 -> { BackHandler { tab = 0 }; SettingsScreen(panes) }
             else -> ServerScreen { tab = 4 }
-        } } }
+        } }; Play.kept?.let { NowBar(it) } } }
         if (wide) Row(Modifier.fillMaxSize().safeDrawingPadding()) {
             NavigationRail { Spacer(Modifier.weight(1f)); tabs.forEachIndexed { i, (t, ic) -> NavigationRailItem(tab == i, { tab = i }, { Icon(ic, null) }, label = { Text(t) }) }; Spacer(Modifier.weight(1f)) }
             body(Modifier.weight(1f))
@@ -109,5 +114,19 @@ class MainActivity : ComponentActivity() {
             body(Modifier.weight(1f))
             NavigationBar(windowInsets = WindowInsets(0)) { tabs.forEachIndexed { i, (t, ic) -> NavigationBarItem(tab == i, { tab = i }, { Icon(ic, null) }, label = { Text(t) }) } }
         }
+    }
+}
+
+/** 화면을 닫고 뒤에서 트는 소리. 누르면 그 화면으로 돌아간다. */
+@Composable
+private fun NowBar(p: Play) = Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+    val ctx = LocalContext.current
+    Row(Modifier.fillMaxWidth().clickable { ctx.startActivity(ViewerActivity.now(ctx)) }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_audio), null, tint = MaterialTheme.colorScheme.primary)
+        Text(p.entry?.name.orEmpty().substringBeforeLast('.'), Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconButton({ p.step(-1) }) { Icon(painterResource(R.drawable.ic_prev), "이전") }
+        IconButton({ p.toggle() }) { Icon(if (p.playing) painterResource(R.drawable.ic_pause) else rememberVectorPainter(Icons.Default.PlayArrow), if (p.playing) "일시 정지" else "재생") }
+        IconButton({ p.step(1) }) { Icon(painterResource(R.drawable.ic_next), "다음") }
+        IconButton({ Play.drop() }) { Icon(Icons.Default.Close, "재생 끝내기") }
     }
 }

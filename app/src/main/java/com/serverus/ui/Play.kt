@@ -9,6 +9,7 @@ import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
@@ -45,9 +46,10 @@ import com.serverus.core.StreamProxy
 import com.serverus.core.Subs
 import com.serverus.fs.Entry
 import com.serverus.fs.Paths
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,12 +112,14 @@ private class Renderers(c: Context) : DefaultRenderersFactory(c) {
     }
 }
 
-/** 소리를 트는 동안 앱을 살려 두고 재생 알림을 띄운다. 플레이어는 뷰어 화면이 갖고 있고, 화면을 닫으면 같이 끝난다. */
+/** 소리를 트는 동안 앱을 살려 두고 재생 알림을 띄운다. 플레이어는 뷰어 화면이 갖고 있다가, 틀어 둔 채 닫으면 Play.kept 로 넘긴다. */
 @OptIn(UnstableApi::class)
 class PlayService : MediaSessionService() {
     override fun onCreate() { super.onCreate(); setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_audio) }) }
     override fun onGetSession(c: MediaSession.ControllerInfo) = now
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int { super.onStartCommand(i, flags, id); now?.let(::addSession) ?: stopSelf(); return START_NOT_STICKY }
+    /** 멈춘 채로 최근 앱에서 지우면 뒤에 남겨 둔 플레이어도 치운다 */
+    override fun onDestroy() { super.onDestroy(); if (Play.kept?.playing == false) Play.drop() }
     companion object { var now: MediaSession? = null }
 }
 
@@ -132,13 +136,15 @@ private class Remote(p: Player, private val step: (Int) -> Unit) : ForwardingSim
 
 /** 뷰어가 쓰는 영상·소리 플레이어. 하나만 만들어 두고 넘길 때마다 다른 영상을 튼다. */
 @OptIn(UnstableApi::class)
-class Play(private val ctx: Context, private val conn: String?, private val folder: List<Entry>, private val scope: CoroutineScope) {
+class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val folder: List<Entry>) {
     class Choice(val label: String, val on: Boolean, val pick: () -> Unit)
 
+    private val scope = MainScope()
+    /** 넘겨 볼 파일들. 소리는 화면 없이도 다음 곡으로 넘어가야 해서 플레이어가 갖고 있다. */
+    val items = mutableStateListOf<Entry>().apply { addAll(list) }
     @Volatile private var stream: Pair<BlockStream, Long>? = null
     val player: ExoPlayer = ExoPlayer.Builder(ctx, Renderers(ctx).setEnableDecoderFallback(true))
         .setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory { Source(DefaultDataSource.Factory(ctx).createDataSource()) { stream } }).experimentalParseSubtitlesDuringExtraction(false))
-        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build()
     private val awake = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "serverus:next").apply { setReferenceCounted(false) }
     private var session: MediaSession? = null
@@ -158,8 +164,6 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
     /** 잠깐 띄울 안내 */
     var onNote: (String) -> Unit = {}
     var onEnd: () -> Unit = {}
-    /** 알림이나 이어폰에서 다음(1), 이전(-1)을 눌렀을 때 */
-    var onStep: (Int) -> Unit = {}
     private var job: Job? = null
 
     init {
@@ -172,7 +176,8 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
                 tick()
             }
             override fun onMediaMetadataChanged(m: MediaMetadata) { cover = m.artworkData }
-            override fun onPlaybackStateChanged(s: Int) { if (s == Player.STATE_ENDED) { save(); onEnd() } }
+            override fun onPlaybackStateChanged(s: Int) { if (s == Player.STATE_ENDED) { save(); if (entry?.let(ViewerActivity::isAudio) == true && Core.flag("autoNext", true) && items.indexOf(entry) < items.lastIndex) step(1) else onEnd() } }
+            override fun onPlayWhenReadyChanged(on: Boolean, why: Int) { if (!on) save() }
             override fun onPlayerError(e: PlaybackException) {
                 save()
                 error = when (e.errorCode) {
@@ -191,8 +196,15 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
 
     fun tick() { if (!ready) return; at = player.currentPosition.coerceAtLeast(0); total = player.duration.takeIf { it != C.TIME_UNSET } ?: 0 }
 
+    /** 소리의 다음(1), 이전(-1) 파일. 화면이 꺼졌거나 닫혔어도 넘어간다. */
+    fun step(d: Int) { val t = items.indexOf(entry) + d; if (t in items.indices) open(items[t]) else onNote(if (d > 0) "마지막입니다" else "처음입니다") }
+
+    /** 화면은 닫혀도 소리는 계속 튼다. 끝까지 다 틀면 스스로 정리한다. */
+    fun keep() { save(); onNote = {}; onEnd = { scope.launch { if (kept === this@Play) drop() } }; kept = this }
+
     fun open(e: Entry) {
         val sound = ViewerActivity.isAudio(e)
+        player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(if (sound) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         // 화면이 꺼진 채 다음 곡으로 넘어갈 때 플레이어를 비우면 재생 알림이 사라지고, 안드로이드가 다시 띄우지 못하게 막는다.
         // 그래서 소리끼리는 앞 곡을 멈춰만 두고 바꿔 끼운다. 준비하는 사이 기기가 잠들지 않게도 한다.
         if (sound && entry?.let(ViewerActivity::isAudio) == true) { job?.cancel(); save(); ready = false; player.pause(); error = ""; at = 0; total = 0; tracks = Tracks.EMPTY } else close()
@@ -216,8 +228,8 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
     /** 재생 알림을 맡을 서비스를 붙인다. 화면이 보일 때 불리므로 서비스를 띄울 수 있다. */
     private fun host() {
         if (session != null) return
-        val back = PendingIntent.getActivity(ctx, 2, Intent(ctx, ViewerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(ctx, Remote(player) { onStep(it) }).setId("play${System.nanoTime()}").setSessionActivity(back).build()
+        val back = PendingIntent.getActivity(ctx, 2, ViewerActivity.now(ctx).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(ctx, Remote(player, ::step)).setId("play${System.nanoTime()}").setSessionActivity(back).build()
         PlayService.now = session
         runCatching { ctx.startService(Intent(ctx, PlayService::class.java)) }
     }
@@ -268,8 +280,13 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
     fun release() {
         close()
         session?.let { s -> if (PlayService.now === s) { PlayService.now = null; ctx.stopService(Intent(ctx, PlayService::class.java)) }; s.release() }
-        session = null; player.release()
+        session = null; player.release(); scope.cancel()
     }
 
-    companion object { fun clock(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60) } }
+    companion object {
+        /** 화면을 닫은 뒤에도 뒤에서 트는 소리 */
+        var kept by mutableStateOf<Play?>(null)
+        fun drop() { val p = kept; kept = null; p?.release() }
+        fun clock(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60) }
+    }
 }

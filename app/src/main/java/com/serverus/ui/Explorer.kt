@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withStarted
 import com.serverus.R
 import com.serverus.core.*
 import com.serverus.fs.Entry
@@ -44,6 +46,7 @@ import com.serverus.fs.Paths
 import com.serverus.server.HttpServer
 import com.serverus.server.Thumbs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -348,18 +351,23 @@ private fun Files(p: Pane, onFocus: () -> Unit, onOpen: (Entry) -> Unit) {
 
 private val memory = object : LruCache<String, Bitmap>(48 shl 20) { override fun sizeOf(k: String, v: Bitmap) = v.byteCount }
 private val gate = Semaphore(4)
+private val far = Semaphore(2)
 private val thumbs by lazy { Thumbs(Core.ctx) }
 
 @Composable
 private fun Thumb(conn: String?, e: Entry, mod: Modifier, icon: Int) {
     val mime = if (e.isDir) "" else HttpServer.mime(e.name)
     val key = "$conn|${e.path}|${e.time}"
-    val can = (mime.startsWith("image/") && !mime.contains("svg")) || (conn == null && mime.startsWith("video/"))
+    val media = mime.startsWith("video/") || mime.startsWith("audio/")
+    val can = media || mime.startsWith("image/") && !mime.contains("svg")
+    val life = LocalLifecycleOwner.current.lifecycle
     val bmp by produceState(memory.get(key), key) {
         if (value != null || !can) return@produceState
-        value = gate.withPermit { withContext(Dispatchers.IO) { runCatching {
+        // 서버의 영상과 소리는 몇 개씩만, 이 화면이 보일 때만 읽어서 재생을 방해하지 않는다
+        if (conn != null && media) kotlinx.coroutines.delay(300)
+        value = (if (conn != null && media) far else gate).withPermit { life.withStarted { }; withContext(Dispatchers.IO) { val here = coroutineContext; runCatching {
             // 서버의 사진은 너무 크지 않은 것만 받아서 줄인다
-            val b = if (conn == null) thumbs.get(File(e.path)) else if (e.size in 1..15_000_000) Core.again(conn) { fs -> fs.read(e.path).use { it.readBytes() } } else null
+            val b = if (conn == null) thumbs.get(File(e.path)) else if (media) thumbs.get("$key|${e.size}", mime.startsWith("video/"), e.size, { here.isActive }) { Core.again(conn) { it.reader(e.path) } } else if (e.size in 1..15_000_000) Core.again(conn) { fs -> fs.read(e.path).use { it.readBytes() } } else null
             b?.let { d ->
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(d, 0, d.size, o)
                 var s = 1; while (minOf(o.outWidth, o.outHeight) / (s * 2) >= 240) s *= 2

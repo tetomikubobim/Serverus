@@ -10,7 +10,9 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Build
 import android.provider.Settings
+import android.view.View
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.Toast
@@ -39,7 +41,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -61,7 +63,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
-import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -88,15 +89,20 @@ import kotlin.math.roundToInt
 class ViewerActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val l = list
-        if (l.isEmpty()) return finish()   // 앱이 죽었다 살아나면 넘겨받은 목록이 없다
+        val old = Play.kept?.takeIf { intent.getBooleanExtra("now", false) || b?.getBoolean("audio") == true }
+        val l = list; mine = l
+        if (old == null && l.isEmpty()) return finish()   // 앱이 죽었다 살아나면 넘겨받은 목록이 없다
+        if (old != null) Play.kept = null
+        val p = old ?: Play(applicationContext, conn, l, folder); play = p
         val dark = SystemBarStyle.dark(0); enableEdgeToEdge(dark, dark)
         window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         WindowCompat.getInsetsController(window, window.decorView).run { systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(WindowInsetsCompat.Type.systemBars()) }
-        setContent { AppTheme { Viewer(conn, l, b?.getInt("at") ?: at, folder, { at = it }) { finish() } } }
+        setContent { AppTheme { Viewer(p, if (old != null) p.items.indexOf(p.entry) else b?.getInt("at") ?: at, { at = it }) { finish() } } }
     }
-    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putInt("at", at) }
-    override fun onDestroy() { super.onDestroy(); if (isFinishing) list = emptyList() }
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putInt("at", at); o.putBoolean("audio", play?.entry?.let(::isAudio) == true) }
+    override fun onDestroy() { super.onDestroy(); if (isFinishing && list === mine) list = emptyList() }
+    private var mine: List<Entry>? = null
+    private var play: Play? = null
 
     companion object {
         private var conn: String? = null
@@ -108,9 +114,15 @@ class ViewerActivity : ComponentActivity() {
         fun isVideo(e: Entry) = !e.isDir && Open.mime(e.name).startsWith("video/")
         fun isAudio(e: Entry) = !e.isDir && Open.mime(e.name).startsWith("audio/")
 
+        /** 뒤에서 트는 소리의 화면 */
+        fun now(ctx: Context): Intent = Intent(ctx, ViewerActivity::class.java).putExtra("now", true)
+
         /** shown: 화면에 보이던 순서, folder: 자막을 찾을 폴더 내용. 볼 수 없거나 다른 앱으로 열기로 한 파일이면 false */
         fun show(ctx: Context, conn: String?, shown: List<Entry>, e: Entry, folder: List<Entry>): Boolean {
             if (OpenWith.of(e) != OpenWith.INSIDE) return false
+            // 뒤에서 트는 바로 그 파일이면 이어서 보여 주고, 다른 것을 틀면 앞의 것은 끝낸다. 사진은 들으면서 본다.
+            if (Play.kept?.let { it.conn == conn && it.entry?.path == e.path } == true) { ctx.startActivity(now(ctx)); return true }
+            if (!isImage(e)) Play.drop()
             list = shown.filter { OpenWith.of(it) == OpenWith.INSIDE && isAudio(it) == isAudio(e) }; this.conn = conn; this.folder = folder
             at = list.indexOfFirst { it.path == e.path }.coerceAtLeast(0)
             ctx.startActivity(Intent(ctx, ViewerActivity::class.java))
@@ -122,14 +134,13 @@ class ViewerActivity : ComponentActivity() {
 private val BAR = Color(0xD9101418)
 
 @Composable
-private fun Viewer(conn: String?, first: List<Entry>, start: Int, folder: List<Entry>, onPage: (Int) -> Unit, close: () -> Unit) {
+private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> Unit) {
     val act = LocalContext.current as Activity
     val scope = rememberCoroutineScope()
-    val items = remember { mutableStateListOf<Entry>().apply { addAll(first) } }
-    val pager = rememberPagerState(start.coerceIn(first.indices)) { items.size }
-    val play = remember { Play(act.applicationContext, conn, folder, (act as ComponentActivity).lifecycleScope) }
+    val conn = play.conn; val folder = play.folder; val items = play.items
+    val pager = rememberPagerState(start.coerceIn(items.indices)) { items.size }
     val turns = remember { mutableStateMapOf<String, Int>() }
-    var bars by remember { mutableStateOf(!ViewerActivity.isImage(first[start.coerceIn(first.indices)])) }
+    var bars by remember { mutableStateOf(!ViewerActivity.isImage(items[start.coerceIn(items.indices)])) }
     var touched by remember { mutableIntStateOf(0) }
     var zoomed by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
@@ -143,21 +154,20 @@ private fun Viewer(conn: String?, first: List<Entry>, start: Int, folder: List<E
     val video = ViewerActivity.isVideo(e) || audio   // 플레이어로 트는 것
 
     fun step(d: Int) {
-        val t = (if (audio) items.indexOf(play.entry).takeIf { it >= 0 } ?: pager.settledPage else pager.settledPage) + d
         // 화면이 꺼져 있으면 넘기기 화면이 움직이지 않으므로, 소리는 먼저 틀고 화면이 따라오게 한다
-        if (audio && t in items.indices) play.open(items[t])
-        else if (t in items.indices) scope.launch { pager.animateScrollToPage(t) } else note = if (d > 0) "마지막입니다" else "처음입니다"
+        if (audio) return play.step(d)
+        val t = pager.settledPage + d
+        if (t in items.indices) scope.launch { pager.animateScrollToPage(t) } else note = if (d > 0) "마지막입니다" else "처음입니다"
     }
     fun turn() {
         if (!video) turns[e.path] = ((turns[e.path] ?: 0) + 1) % 4
         else act.requestedOrientation = if (act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
     play.onNote = { note = it }
-    play.onStep = { step(it) }
     play.onEnd = {
         // 드라마를 이어 보게 다음 영상으로. 사이에 낀 사진은 건너뛴다.
         val n = (pager.settledPage + 1..items.lastIndex).firstOrNull { ViewerActivity.isVideo(items[it]) }
-        if (audio) { if (auto && items.indexOf(play.entry) < items.lastIndex) step(1) }
+        if (audio) bars = true
         else if (auto && n != null) scope.launch { pager.scrollToPage(n) } else bars = true
     }
 
@@ -169,11 +179,11 @@ private fun Viewer(conn: String?, first: List<Entry>, start: Int, folder: List<E
     // 재생 중에는 잠시 뒤 메뉴를 숨긴다
     LaunchedEffect(bars, touched, play.playing, video) { if (bars && video && !audio && play.playing) { delay(4000); bars = false } }
     LifecycleStartEffect(Unit) { onStopOrDispose { play.save(); if (play.entry?.let(ViewerActivity::isAudio) != true) play.player.pause() } }
-    DisposableEffect(Unit) { onDispose { play.release() } }
+    DisposableEffect(Unit) { onDispose { if (play.playing && play.entry?.let(ViewerActivity::isAudio) == true) play.keep() else play.release() } }
     BackHandler(locked) { note = "잠겨 있습니다. 화면을 눌러 자물쇠를 푸세요." }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, pageSpacing = 12.dp, userScrollEnabled = !zoomed && !locked, key = { items[it].path }) { n ->
+        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, pageSpacing = 12.dp, userScrollEnabled = !zoomed && !locked && !audio, key = { items[it].path }) { n ->
             val x = items[n]; val current = pager.settledPage == n
             if (!ViewerActivity.isImage(x)) VideoPage(play, current && play.entry == x, fit, locked, if (bars && !locked) barH else 0, { note = it }) { bars = !bars; touched++ }
             else ImagePage(conn, x, turns[x.path] ?: 0, current, { if (current) zoomed = it }) { bars = !bars }
@@ -265,7 +275,7 @@ private fun Picker(name: String, l: List<Play.Choice>, touch: () -> Unit) {
     }
 }
 
-/** 두 번 탭: 왼쪽 10초 뒤로, 오른쪽 10초 앞으로, 가운데 멈춤. 위아래로 밀기: 왼쪽 밝기, 오른쪽 음량. */
+/** 두 번 탭: 왼쪽 10초 뒤로, 오른쪽 10초 앞으로, 가운데 멈춤. 위아래로 밀기: 왼쪽 밝기, 오른쪽 음량. 소리는 좌우로 밀어 앞뒤로 옮긴다. */
 @OptIn(UnstableApi::class)
 @Composable
 private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: Int, note: (String) -> Unit, onTap: () -> Unit) {
@@ -294,13 +304,31 @@ private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: I
                 if (left) act.window.attributes = act.window.attributes.apply { screenBrightness = v.coerceAtLeast(.01f) } else am.setStreamVolume(AudioManager.STREAM_MUSIC, (v * max).roundToInt(), 0)
                 say((if (left) "밝기 " else "음량 ") + "${(v * 100).roundToInt()}%")
             }
+        }
+        .pointerInput(on, locked, sound != null) {
+            if (sound == null || locked) return@pointerInput
+            var from = 0L; var to = 0L; var x = 0f
+            detectHorizontalDragGestures(onDragStart = { from = play.player.currentPosition; to = from; x = 0f }, onDragEnd = { play.seek(to) }) { c, d ->
+                c.consume(); x += d
+                // 끝에서 끝까지 밀면 2분, 긴 파일은 전체의 1/5
+                to = (from + (x / size.width * maxOf(120_000, play.total / 5)).toLong()).coerceIn(0, maxOf(0, play.total))
+                say("${Play.clock(to)}  (${if (to < from) "−" else "+"}${Play.clock(kotlin.math.abs(to - from))})")
+            }
         }, Alignment.Center) {
+        val art by produceState<Drawable?>(null, sound != null, play.cover) { value = play.cover?.takeIf { sound != null }?.let { b -> withContext(Dispatchers.IO) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(b))) { d, i, _ -> var n = 1; while (maxOf(i.size.width, i.size.height) / n > 1600) n *= 2; d.setTargetSampleSize(n) } }.getOrNull() } } }
+        val pic = (art as? BitmapDrawable)?.bitmap?.takeIf { sound != null }?.let { remember(it) { it.asImageBitmap() } }
+        // 표지는 화면을 꽉 채우고, 남는 자리는 흐린 표지로 메운다. 가사가 위에 보이도록 플레이어보다 먼저 그린다.
+        if (pic != null) {
+            if (Build.VERSION.SDK_INT >= 31) Image(pic, null, Modifier.fillMaxSize().blur(48.dp), alpha = .4f, contentScale = ContentScale.Crop)
+            Image(pic, "표지", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        }
         if (on) AndroidView({ c ->
             PlayerView(c).apply {
                 useController = false; artworkDisplayMode = PlayerView.ARTWORK_DISPLAY_MODE_OFF; isClickable = false; setShutterBackgroundColor(android.graphics.Color.BLACK)
                 subtitleView?.setStyle(CaptionStyleCompat(android.graphics.Color.WHITE, 0, 0, CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null))
             }
         }, Modifier.fillMaxSize(), onRelease = { it.player = null }) { v ->
+            v.setShutterBackgroundColor(if (sound != null) 0 else android.graphics.Color.BLACK); v.videoSurfaceView?.visibility = if (sound != null) View.GONE else View.VISIBLE
             v.player = play.player
             v.resizeMode = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL)[fit]
             // 막대가 나와 있으면 자막을 그 위로 올린다
@@ -310,11 +338,8 @@ private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: I
             val pad = (bar - (full - h) / 2).coerceIn(0f, h * .6f)
             v.subtitleView?.run { setPadding(0, 0, 0, pad.roundToInt()); setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * h / (h - pad)) }
         } else CircularProgressIndicator(color = Color.DarkGray)
-        if (sound != null) Column(Modifier.align(BiasAlignment(0f, -.4f)).fillMaxWidth().padding(horizontal = 32.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
-            val art by produceState<Drawable?>(null, play.cover) { value = play.cover?.let { b -> withContext(Dispatchers.IO) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(b))) { d, i, _ -> var n = 1; while (maxOf(i.size.width, i.size.height) / n > 1600) n *= 2; d.setTargetSampleSize(n) } }.getOrNull() } } }
-            val pic = (art as? BitmapDrawable)?.bitmap
-            if (pic != null) Image(remember(pic) { pic.asImageBitmap() }, "표지", Modifier.fillMaxHeight(.45f).clip(RoundedCornerShape(12.dp)))
-            else Icon(painterResource(R.drawable.ic_audio), null, Modifier.size(110.dp), MaterialTheme.colorScheme.primary)
+        if (sound != null && pic == null) Column(Modifier.align(BiasAlignment(0f, -.4f)).fillMaxWidth().padding(horizontal = 32.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
+            Icon(painterResource(R.drawable.ic_audio), null, Modifier.size(110.dp), MaterialTheme.colorScheme.primary)
             Text(sound.name.substringBeforeLast('.'), color = Color.White, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
