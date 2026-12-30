@@ -10,7 +10,7 @@ object Subs {
     /** 플레이어에 넘길 자막 하나. ext 는 srt, ass, vtt 가운데 하나 */
     data class Track(val label: String, val ext: String, val text: String)
 
-    private val EXT = setOf("srt", "smi", "ass", "ssa", "vtt")
+    private val EXT = setOf("srt", "smi", "ass", "ssa", "vtt", "lrc")
     private fun ext(n: String) = n.substringAfterLast('.', "").lowercase()
 
     /** 영상과 짝이 되는 자막. "1.mp4" 에 "10.srt" 가 붙지 않게 이름 다음 글자를 보고, 이름이 똑같은 것을 앞에 둔다. */
@@ -34,6 +34,7 @@ object Subs {
         val t = decode(bytes)
         return when (val x = ext(name)) {
             "smi" -> smi(t).map { (lang, srt) -> Track(if (lang.isEmpty()) name else "$lang · $name", "srt", srt) }
+            "lrc" -> listOfNotNull(lrc(t)?.let { Track(name, "srt", it) })
             "ssa" -> listOf(Track(name, "ass", t))
             else -> listOf(Track(name, x, t))
         }
@@ -60,15 +61,33 @@ object Subs {
             for ((c, x) in parts) byClass.getOrPut(c) { ArrayList() }.add(maxOf(0, s.groupValues[1].toLongOrNull() ?: continue) to clean(x))
         }
         return byClass.mapNotNull { (c, l) ->
-            val e = l.sortedBy { it.first }; var n = 0
-            val srt = buildString {
-                e.forEachIndexed { i, (at, text) ->
-                    val end = e.getOrNull(i + 1)?.first ?: (at + 5000)
-                    if (text.isNotEmpty() && end > at) append("${++n}\n${time(at)} --> ${time(end)}\n$text\n\n")
-                }
-            }
-            if (n == 0) null else (if (byClass.size == 1) "" else names[c] ?: c) to srt
+            srt(l)?.let { (if (byClass.size == 1) "" else names[c] ?: c) to it }
         }
+    }
+
+    /** 시작 시각만 있는 자막을 다음 것이 나올 때까지 띄우는 SRT 로 만든다. 보여 줄 것이 없으면 null */
+    private fun srt(l: List<Pair<Long, String>>): String? {
+        val e = l.sortedBy { it.first }; var n = 0
+        val s = buildString {
+            e.forEachIndexed { i, (at, text) ->
+                val end = e.getOrNull(i + 1)?.first ?: (at + 5000)
+                if (text.isNotEmpty() && end > at) append("${++n}\n${time(at)} --> ${time(end)}\n$text\n\n")
+            }
+        }
+        return if (n == 0) null else s
+    }
+
+    private val STAMP = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
+    private val OFFSET = Regex("""\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)
+
+    /** 가사(LRC). 한 줄에 시각이 여러 개일 수 있고, 같은 시각의 줄(원문과 번역)은 함께 띄운다. */
+    fun lrc(raw: String): String? {
+        val shift = OFFSET.find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+        val l = raw.lines().flatMap { line ->
+            val text = line.replace(STAMP, "").replace(TAG, "").trim()
+            STAMP.findAll(line).map { m -> val (a, b, c) = m.destructured; maxOf(0, a.toLong() * 60_000 + b.toLong() * 1000 + c.padEnd(3, '0').toLong() - shift) to text }.toList()
+        }
+        return srt(l.groupBy({ it.first }, { it.second }).map { (at, t) -> at to t.filter { it.isNotEmpty() }.joinToString("\n") })
     }
 
     private fun clean(s: String): String {

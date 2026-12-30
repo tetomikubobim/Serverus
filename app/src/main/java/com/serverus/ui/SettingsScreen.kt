@@ -45,12 +45,13 @@ fun SettingsScreen(panes: List<Pane>) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("설정", style = MaterialTheme.typography.headlineMedium)
 
-        Section("사진과 영상") {
+        Section("사진, 영상, 소리") {
             With("영상 열기", OpenWith.VIDEO)
             With("사진 열기", OpenWith.IMAGE)
+            With("소리 열기", OpenWith.AUDIO)
             Text("기본 앱은 이 기기에서 그 형식에 정해 둔 앱입니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             var next by remember { mutableStateOf(Core.flag("autoNext", true)) }
-            Toggle("다음 영상 이어서 재생", "내장 플레이어에서 영상이 끝나면 다음 영상을 틉니다", next) { next = it; Core.flag("autoNext", true, it) }
+            Toggle("다음 파일 이어서 재생", "내장 플레이어에서 영상이나 소리가 끝나면 다음 것을 틉니다", next) { next = it; Core.flag("autoNext", true, it) }
         }
 
         Section("탐색기") {

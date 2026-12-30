@@ -324,22 +324,25 @@ private fun Files(p: Pane, onFocus: () -> Unit, onOpen: (Entry) -> Unit) {
     val grid = p.grid
     val state = key(key, grid) { rememberLazyGridState(p.scroll[key]?.first ?: 0, p.scroll[key]?.second ?: 0) }
     DisposableEffect(key, grid) { onDispose { p.scroll[key] = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset } }
-    LazyVerticalGrid(if (grid) GridCells.Adaptive(128.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(), state, contentPadding = PaddingValues(if (grid) 8.dp else 0.dp)) {
-        items(l, { it.path }) { e ->
-            val sel = e.path in p.selected
-            val m = Modifier.combinedClickable(onLongClick = { onFocus(); p.toggle(e) }) { onOpen(e) }
-            val note = if (e.isDir) (if (e.time > 0) fmt.format(Date(e.time)) else "") else Formatter.formatFileSize(ctx, e.size) + if (e.time > 0) "  ·  " + fmt.format(Date(e.time)) else ""
-            if (grid) Column(Modifier.padding(4.dp).clip(RoundedCornerShape(10.dp)).then(if (sel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier).background(MaterialTheme.colorScheme.surfaceContainerHighest).then(m)) {
-                Thumb(p.conn, e, Modifier.fillMaxWidth().height(96.dp), 48)
-                Text(e.name, Modifier.padding(8.dp, 6.dp).heightIn(min = 40.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            } else Row(m.fillMaxWidth().background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).padding(12.dp, 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).clickable { onFocus(); p.toggle(e) }, Alignment.Center) { if (sel) Icon(Icons.Default.Check, "선택됨") else Thumb(p.conn, e, Modifier.fillMaxSize(), 28) }
-                Column(Modifier.padding(start = 14.dp)) {
-                    Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(if (p.deep != null) Paths.parent(e.path) else note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(if (grid) GridCells.Adaptive(128.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(), state, contentPadding = PaddingValues(if (grid) 8.dp else 0.dp)) {
+            items(l, { it.path }) { e ->
+                val sel = e.path in p.selected
+                val m = Modifier.combinedClickable(onLongClick = { onFocus(); p.toggle(e) }) { onOpen(e) }
+                val note = if (e.isDir) (if (e.time > 0) fmt.format(Date(e.time)) else "") else Formatter.formatFileSize(ctx, e.size) + if (e.time > 0) "  ·  " + fmt.format(Date(e.time)) else ""
+                if (grid) Column(Modifier.padding(4.dp).clip(RoundedCornerShape(10.dp)).then(if (sel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier).background(MaterialTheme.colorScheme.surfaceContainerHighest).then(m)) {
+                    Thumb(p.conn, e, Modifier.fillMaxWidth().height(96.dp), 48)
+                    Text(e.name, Modifier.padding(8.dp, 6.dp).heightIn(min = 40.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                } else Row(m.fillMaxWidth().background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).padding(12.dp, 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).clickable { onFocus(); p.toggle(e) }, Alignment.Center) { if (sel) Icon(Icons.Default.Check, "선택됨") else Thumb(p.conn, e, Modifier.fillMaxSize(), 28) }
+                    Column(Modifier.padding(start = 14.dp)) {
+                        Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(if (p.deep != null) Paths.parent(e.path) else note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
+        Scrollbar(state)
     }
 }
 
@@ -384,14 +387,15 @@ private fun TrashList(p: Pane, ask: (Ask) -> Unit) {
     fun run(f: () -> Unit) = scope.launch { withContext(Dispatchers.IO) { runCatching(f) }.onFailure { Toast.makeText(ctx, Core.message(it), Toast.LENGTH_LONG).show() }; p.refresh() }
     Column {
         TextButton({ ask(Ask.EmptyTrash) }, Modifier.padding(horizontal = 8.dp)) { Text("휴지통 비우기") }
-        LazyColumn { items(items, { it.dir.path }) { t ->
-            Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val state = rememberLazyGridState()
+        Box { LazyVerticalGrid(GridCells.Fixed(1), Modifier.fillMaxSize(), state) { items(items, { it.dir.path }) { t ->
+            Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp, 28.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(t.from, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton({ run { Trash.restore(t) } }) { Text("되돌리기") }
             }
-        } }
+        } }; Scrollbar(state) }
     }
 }

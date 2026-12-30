@@ -18,12 +18,12 @@ import com.serverus.fs.Entry
 import com.serverus.server.HttpServer
 import java.io.File
 
-/** 사진과 영상을 무엇으로 열지. 설정 탭에서 고른다. */
+/** 사진, 영상, 소리를 무엇으로 열지. 설정 탭에서 고른다. */
 enum class OpenWith(val label: String) { INSIDE("내장"), DEFAULT("기본 앱"), ASK("매번 고르기");
     companion object {
-        const val VIDEO = "openVideo"; const val IMAGE = "openImage"
+        const val VIDEO = "openVideo"; const val IMAGE = "openImage"; const val AUDIO = "openAudio"
         fun get(key: String) = entries[Core.num(key).coerceIn(entries.indices)]
-        fun of(e: Entry) = if (ViewerActivity.isVideo(e)) get(VIDEO) else if (ViewerActivity.isImage(e)) get(IMAGE) else DEFAULT
+        fun of(e: Entry) = if (ViewerActivity.isVideo(e)) get(VIDEO) else if (ViewerActivity.isImage(e)) get(IMAGE) else if (ViewerActivity.isAudio(e)) get(AUDIO) else DEFAULT
     }
 }
 

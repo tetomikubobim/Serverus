@@ -322,6 +322,7 @@ class HttpServer(
         private val MIME = mapOf("mkv" to "video/x-matroska", "mp4" to "video/mp4", "m4v" to "video/mp4", "webm" to "video/webm", "avi" to "video/x-msvideo", "mov" to "video/quicktime", "ts" to "video/mp2t", "wmv" to "video/x-ms-wmv",
             "flv" to "video/x-flv", "mpg" to "video/mpeg", "mpeg" to "video/mpeg", "vob" to "video/mpeg", "3gp" to "video/3gpp", "m2ts" to "video/mp2t", "mts" to "video/mp2t", "tp" to "video/mp2t", "ogv" to "video/ogg", "asf" to "video/x-ms-asf", "rmvb" to "video/vnd.rn-realvideo",
             "mp3" to "audio/mpeg", "flac" to "audio/flac", "m4a" to "audio/mp4", "ogg" to "audio/ogg", "opus" to "audio/ogg", "wav" to "audio/wav",
+            "aac" to "audio/aac", "mka" to "audio/x-matroska", "m4b" to "audio/mp4", "oga" to "audio/ogg", "amr" to "audio/amr", "wma" to "audio/x-ms-wma",
             "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "png" to "image/png", "gif" to "image/gif", "webp" to "image/webp", "bmp" to "image/bmp", "heic" to "image/heic", "avif" to "image/avif", "svg" to "image/svg+xml",
             "pdf" to "application/pdf", "txt" to "text/plain; charset=utf-8", "srt" to "text/plain; charset=utf-8", "smi" to "text/plain", "html" to "text/html", "zip" to "application/zip", "7z" to "application/x-7z-compressed", "rar" to "application/vnd.rar", "apk" to "application/vnd.android.package-archive")
         fun mime(name: String) = MIME[name.substringAfterLast('.', "").lowercase()] ?: "application/octet-stream"

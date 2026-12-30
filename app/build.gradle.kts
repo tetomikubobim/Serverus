@@ -20,8 +20,8 @@ android {
         applicationId = "com.serverus"   // 바꾸면 안 됨: Samba 바이너리 안의 경로와 길이까지 맞춰져 있다
         minSdk = 30
         targetSdk = 35
-        versionCode = 103
-        versionName = "0.2.1"
+        versionCode = 104
+        versionName = "0.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -64,9 +64,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
 
-    // 영상 플레이어
+    // 영상·소리 플레이어
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("androidx.media3:media3-session:1.8.0")
 
     // 서버: FTP(S), SFTP
     implementation("org.apache.ftpserver:ftpserver-core:1.2.0")

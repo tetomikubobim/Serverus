@@ -46,6 +46,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 소리를 틀어 둔 채 앱 아이콘을 누르면 새 화면을 얹지 않고 듣던 화면으로 돌아간다
+        if (!isTaskRoot && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) return finish()
         val dark = SystemBarStyle.dark(0)
         enableEdgeToEdge(dark, dark)
         panes = listOf(Pane("0", lifecycleScope), Pane("1", lifecycleScope))

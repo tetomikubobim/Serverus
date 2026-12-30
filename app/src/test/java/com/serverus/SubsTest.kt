@@ -30,6 +30,10 @@ class SubsTest {
         assertEquals("가", Subs.decode(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "가".toByteArray())); assertEquals("", Subs.decode(ByteArray(0)))
         assertTrue("안녕" in Subs.tracks("a.smi", smi.toByteArray(charset("MS949")))[0].text)
     }
+    @Test fun 가사() {
+        assertEquals("1\n00:00:01,500 --> 00:00:03,000\n가\nA\n\n2\n00:01:02,030 --> 00:01:07,030\n가\n\n", Subs.lrc("[ti:제목]\n[00:01.50][01:02.03]가\n[00:01.50]<00:01.50>A\n[00:03]\n"))
+        assertEquals("1\n00:00:01,000 --> 00:00:06,000\n나\n\n", Subs.lrc("[offset:+500]\n[00:01.5]나")); assertNull(Subs.lrc("글만 있음"))
+    }
     @Test fun 짝_찾기() {
         fun e(n: String) = Entry(n, "/$n", false)
         val l = listOf("1.ko.srt", "10.srt", "1.smi", "1.txt", "12.smi", "1.mp4").map(::e)

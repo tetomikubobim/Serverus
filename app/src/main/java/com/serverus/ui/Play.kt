@@ -1,8 +1,11 @@
 package com.serverus.ui
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -10,7 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -28,6 +33,12 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.serverus.R
 import com.serverus.core.BlockStream
 import com.serverus.core.Core
 import com.serverus.core.StreamProxy
@@ -99,7 +110,27 @@ private class Renderers(c: Context) : DefaultRenderersFactory(c) {
     }
 }
 
-/** 뷰어가 쓰는 영상 플레이어. 하나만 만들어 두고 넘길 때마다 다른 영상을 튼다. */
+/** 소리를 트는 동안 앱을 살려 두고 재생 알림을 띄운다. 플레이어는 뷰어 화면이 갖고 있고, 화면을 닫으면 같이 끝난다. */
+@OptIn(UnstableApi::class)
+class PlayService : MediaSessionService() {
+    override fun onCreate() { super.onCreate(); setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_audio) }) }
+    override fun onGetSession(c: MediaSession.ControllerInfo) = now
+    override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int { super.onStartCommand(i, flags, id); now?.let(::addSession) ?: stopSelf(); return START_NOT_STICKY }
+    companion object { var now: MediaSession? = null }
+}
+
+/** 알림과 이어폰의 다음/이전 단추를 뷰어의 넘기기로 잇는다. 플레이어에는 늘 파일 하나만 들어 있어 스스로는 넘길 줄 모른다. */
+@OptIn(UnstableApi::class)
+private class Remote(p: Player, private val step: (Int) -> Unit) : ForwardingSimpleBasePlayer(p) {
+    override fun getState(): State = super.getState().let { s -> s.buildUpon().setAvailableCommands(s.availableCommands.buildUpon().addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS).build()).build() }
+    override fun handleSeek(i: Int, at: Long, command: Int): ListenableFuture<*> = when (command) {
+        Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> { step(1); Futures.immediateVoidFuture() }
+        Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> { step(-1); Futures.immediateVoidFuture() }
+        else -> super.handleSeek(i, at, command)
+    }
+}
+
+/** 뷰어가 쓰는 영상·소리 플레이어. 하나만 만들어 두고 넘길 때마다 다른 영상을 튼다. */
 @OptIn(UnstableApi::class)
 class Play(private val ctx: Context, private val conn: String?, private val folder: List<Entry>, private val scope: CoroutineScope) {
     class Choice(val label: String, val on: Boolean, val pick: () -> Unit)
@@ -108,7 +139,11 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
     val player: ExoPlayer = ExoPlayer.Builder(ctx, Renderers(ctx).setEnableDecoderFallback(true))
         .setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory { Source(DefaultDataSource.Factory(ctx).createDataSource()) { stream } }).experimentalParseSubtitlesDuringExtraction(false))
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-        .setHandleAudioBecomingNoisy(true).build()
+        .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build()
+    private val awake = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "serverus:next").apply { setReferenceCounted(false) }
+    private var session: MediaSession? = null
+    /** entry 가 플레이어에 실제로 들어갔는지. 다음 파일을 준비하는 동안 앞 파일의 위치를 새 파일 것으로 읽지 않게 한다. */
+    private var ready = false
 
     var entry by mutableStateOf<Entry?>(null); private set
     var error by mutableStateOf(""); private set
@@ -117,10 +152,14 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
     var at by mutableLongStateOf(0L)
     var total by mutableLongStateOf(0L); private set
     var speed by mutableStateOf(1f); private set
+    /** 소리 파일에 든 표지 그림 */
+    var cover by mutableStateOf<ByteArray?>(null); private set
     private var tracks by mutableStateOf(Tracks.EMPTY)
     /** 잠깐 띄울 안내 */
     var onNote: (String) -> Unit = {}
     var onEnd: () -> Unit = {}
+    /** 알림이나 이어폰에서 다음(1), 이전(-1)을 눌렀을 때 */
+    var onStep: (Int) -> Unit = {}
     private var job: Job? = null
 
     init {
@@ -129,41 +168,58 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
         player.addListener(object : Player.Listener {
             override fun onEvents(p: Player, e: Player.Events) {
                 playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playbackState != Player.STATE_IDLE
-                waiting = p.playbackState == Player.STATE_BUFFERING
+                waiting = p.playbackState == Player.STATE_BUFFERING || entry != null && !ready && error.isEmpty()
                 tick()
             }
+            override fun onMediaMetadataChanged(m: MediaMetadata) { cover = m.artworkData }
             override fun onPlaybackStateChanged(s: Int) { if (s == Player.STATE_ENDED) { save(); onEnd() } }
             override fun onPlayerError(e: PlaybackException) {
                 save()
                 error = when (e.errorCode) {
-                    in 2000..2999 -> "영상을 읽지 못했습니다. " + (e.cause?.let(Core::message) ?: "")
+                    in 2000..2999 -> "파일을 읽지 못했습니다. " + (e.cause?.let(Core::message) ?: "")
                     else -> "이 형식은 재생할 수 없습니다. 다른 앱으로 열어 보세요."
                 }
             }
             override fun onTracksChanged(t: Tracks) {
                 tracks = t
-                if (t.containsType(C.TRACK_TYPE_AUDIO) && !t.isTypeSupported(C.TRACK_TYPE_AUDIO)) onNote("이 기기에서 못 읽는 소리 형식입니다. 다른 앱으로 열어 보세요.")
-                if (t.containsType(C.TRACK_TYPE_VIDEO) && !t.isTypeSupported(C.TRACK_TYPE_VIDEO)) error = "이 기기에서 못 읽는 영상 형식입니다. 다른 앱으로 열어 보세요."
+                if (t.containsType(C.TRACK_TYPE_AUDIO) && !t.isTypeSupported(C.TRACK_TYPE_AUDIO, true)) onNote("이 기기에서 못 읽는 소리 형식입니다. 다른 앱으로 열어 보세요.")
+                // 기기 사양표보다 큰 영상(4K 등)도 소프트웨어로 틀 수 있으니 막지 않는다
+                if (t.containsType(C.TRACK_TYPE_VIDEO) && !t.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) error = "이 기기에서 못 읽는 영상 형식입니다. 다른 앱으로 열어 보세요."
             }
         })
     }
 
-    fun tick() { at = player.currentPosition.coerceAtLeast(0); total = player.duration.takeIf { it != C.TIME_UNSET } ?: 0 }
+    fun tick() { if (!ready) return; at = player.currentPosition.coerceAtLeast(0); total = player.duration.takeIf { it != C.TIME_UNSET } ?: 0 }
 
     fun open(e: Entry) {
-        close()
+        val sound = ViewerActivity.isAudio(e)
+        // 화면이 꺼진 채 다음 곡으로 넘어갈 때 플레이어를 비우면 재생 알림이 사라지고, 안드로이드가 다시 띄우지 못하게 막는다.
+        // 그래서 소리끼리는 앞 곡을 멈춰만 두고 바꿔 끼운다. 준비하는 사이 기기가 잠들지 않게도 한다.
+        if (sound && entry?.let(ViewerActivity::isAudio) == true) { job?.cancel(); save(); ready = false; player.pause(); error = ""; at = 0; total = 0; tracks = Tracks.EMPTY } else close()
         entry = e; waiting = true
+        if (sound) { awake.acquire(60_000); host() }
         job = scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { prepare(e) } }
             ensureActive()
             r.onFailure { error = Core.message(it); waiting = false }.onSuccess { (item, s) ->
+                ready = true
                 stream = s
                 val from = Resume.get(conn, e.path)
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverrides().build()
                 player.setMediaItem(item, from); player.prepare(); player.play()
                 if (from > 0) onNote("이어서 재생 ${clock(from)}")
             }
+            if (awake.isHeld) awake.release()
         }
+    }
+
+    /** 재생 알림을 맡을 서비스를 붙인다. 화면이 보일 때 불리므로 서비스를 띄울 수 있다. */
+    private fun host() {
+        if (session != null) return
+        val back = PendingIntent.getActivity(ctx, 2, Intent(ctx, ViewerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(ctx, Remote(player) { onStep(it) }).setId("play${System.nanoTime()}").setSessionActivity(back).build()
+        PlayService.now = session
+        runCatching { ctx.startService(Intent(ctx, PlayService::class.java)) }
     }
 
     private fun prepare(e: Entry): Pair<MediaItem, Pair<BlockStream, Long>?> {
@@ -181,20 +237,21 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
                     .setSelectionFlags(if (i == 0) C.SELECTION_FLAG_DEFAULT else 0).build()
             }
         }.getOrDefault(emptyList())
-        return MediaItem.Builder().setUri(uri).setSubtitleConfigurations(subs).build() to s
+        return MediaItem.Builder().setUri(uri).setMediaMetadata(MediaMetadata.Builder().setTitle(e.name.substringBeforeLast('.')).build()).setSubtitleConfigurations(subs).build() to s
     }
 
     fun toggle() { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); if (playing) player.pause() else player.play() }
     fun seek(to: Long) { player.seekTo(to.coerceIn(0, maxOf(0, total))); tick() }
     fun rate(s: Float) { speed = s; player.setPlaybackSpeed(s) }
-    fun save() { entry?.let { if (total > 0) Resume.put(conn, it.path, player.currentPosition, total) } }
+    /** 짧은 노래는 늘 처음부터 튼다 */
+    fun save() { entry?.let { if (ready && total > 0 && (!ViewerActivity.isAudio(it) || total >= 600_000)) Resume.put(conn, it.path, player.currentPosition, total) } }
 
     /** 고를 수 있는 자막이나 소리. 자막은 맨 앞에 '끄기' 가 있다. */
     fun choices(type: Int): List<Choice> {
         val g = tracks.groups.filter { it.type == type }
         val off = type in player.trackSelectionParameters.disabledTrackTypes
         fun set(f: androidx.media3.common.TrackSelectionParameters.Builder.() -> Unit) { player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().apply(f).build() }
-        val l = g.flatMap { x -> (0 until x.length).filter { x.isTrackSupported(it) }.map { x to it } }.mapIndexed { n, (x, i) ->
+        val l = g.flatMap { x -> (0 until x.length).filter { x.isTrackSupported(it, true) }.map { x to it } }.mapIndexed { n, (x, i) ->
             val f = x.getTrackFormat(i)
             val lang = f.language?.takeIf { it != "und" }?.let { java.util.Locale.forLanguageTag(it).getDisplayLanguage(java.util.Locale.KOREAN) }
             Choice(listOfNotNull(lang, f.label).joinToString(" · ").ifEmpty { "${n + 1}번" }, !off && x.isTrackSelected(i)) { set { setTrackTypeDisabled(type, false); setOverrideForType(TrackSelectionOverride(x.mediaTrackGroup, i)) } }
@@ -203,11 +260,16 @@ class Play(private val ctx: Context, private val conn: String?, private val fold
     }
 
     fun close() {
-        job?.cancel(); save()
-        entry = null; error = ""; at = 0; total = 0; waiting = false; tracks = Tracks.EMPTY
+        job?.cancel(); save(); ready = false
+        if (awake.isHeld) awake.release()
+        cover = null; entry = null; error = ""; at = 0; total = 0; waiting = false; tracks = Tracks.EMPTY
         player.stop(); player.clearMediaItems(); stream = null
     }
-    fun release() { close(); player.release() }
+    fun release() {
+        close()
+        session?.let { s -> if (PlayService.now === s) { PlayService.now = null; ctx.stopService(Intent(ctx, PlayService::class.java)) }; s.release() }
+        session = null; player.release()
+    }
 
     companion object { fun clock(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60) } }
 }
