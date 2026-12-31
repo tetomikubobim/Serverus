@@ -92,22 +92,12 @@ fun ServerScreen(settings: () -> Unit) {
     fun save(c: Config) { Config.save(ctx.filesDir, c); cfg = c }
     val active = status?.optBoolean("active") == true
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("로컬 서버", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    when {
-                        !active -> "꺼짐"
-                        status?.optBoolean("smb") == true -> "켜짐 · ${status.optLong("upSeconds").let { "%d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }}"
-                        else -> "시작하는 중"
-                    },
-                    color = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    Page { side -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(side, 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Title("내 서버", when {
+            !active -> "꺼짐"
+            status?.optBoolean("smb") == true -> "켜짐 · ${status.optLong("upSeconds").let { "%d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }}"
+            else -> "시작하는 중"
+        }, active) {
             Switch(cfg.enabled, enabled = files && cfg.password.isNotEmpty(), onCheckedChange = { on ->
                 if (on && Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
                 save(Config.load(ctx.filesDir).copy(enabled = on))
@@ -115,9 +105,9 @@ fun ServerScreen(settings: () -> Unit) {
             })
         }
 
-        if (cfg.password.isEmpty()) Need("서버를 켜려면 아이디와 비밀번호를 먼저 정해야 합니다.", "설정 열기", "계정 필요", settings)
-        if (!files) Need("파일을 공유하려면 '모든 파일 접근' 권한이 필요합니다.", "허용하기") { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) }
-        if (!battery) Need("배터리 최적화에서 빼야 화면이 꺼져도 안 끊깁니다.", "제외하기") { open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) }
+        if (cfg.password.isEmpty()) Need("아이디와 비밀번호를 정하세요", "설정 열기", settings)
+        if (!files) Need("'모든 파일 접근' 을 허용하세요", "허용하기") { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) }
+        if (!battery) Need("배터리 최적화에서 빼야 화면이 꺼져도 안 끊깁니다", "제외하기") { open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) }
         status?.optString("error")?.takeIf { it.isNotEmpty() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
         if (active && status != null) {
@@ -131,16 +121,16 @@ fun ServerScreen(settings: () -> Unit) {
                             Text("${it.getString("kind")}  ${it.getString("ip")}")
                             if (cfg.http) Text("    http://${it.getString("ip")}:${cfg.httpPort}/", fontFamily = FontFamily.Monospace)
                         }
-                        val ip = status.optJSONArray("addresses")?.optJSONObject(0)?.optString("ip") ?: "태블릿IP"
+                        val ip = status.optJSONArray("addresses")?.optJSONObject(0)?.optString("ip") ?: "서버주소"
                         Text("Windows 연결 명령", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         shares.forEach { Text("net use * \"\\\\$ip\\$it\" * /user:${cfg.user} /TCPPORT:$port", fontFamily = FontFamily.Monospace) }
                     }
                 }
             }
-            Section("접속 중인 기기") {
+            Section("접속 중") {
                 val c = status.optJSONArray("clients").map { a, i -> a.getString(i) }
                 Text(if (c.isEmpty()) "없음" else c.joinToString("\n"))
-                Text("자동 복구 ${status.optInt("restarts")}회", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (status.optInt("restarts") > 0) Text("자동 복구 ${status.optInt("restarts")}회", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -149,7 +139,7 @@ fun ServerScreen(settings: () -> Unit) {
                 Text(status.optJSONArray("log").map { a, i -> a.getString(i) }.asReversed().joinToString("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             }
         }
-    }
+    } }
 }
 
 @Composable
@@ -161,7 +151,6 @@ fun Section(title: String, content: @Composable ColumnScope.() -> Unit) = Card(M
 }
 
 @Composable
-private fun Need(text: String, button: String, title: String = "권한 필요", onClick: () -> Unit) = Section(title) {
-    Text(text)
-    Button(onClick) { Text(button) }
+private fun Need(text: String, button: String, onClick: () -> Unit) = Card(Modifier.fillMaxWidth()) {
+    Row(Modifier.padding(16.dp, 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(text, Modifier.weight(1f)); Button(onClick) { Text(button) } }
 }

@@ -28,7 +28,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -57,7 +61,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -94,6 +101,7 @@ class ViewerActivity : ComponentActivity() {
         if (old == null && l.isEmpty()) return finish()   // 앱이 죽었다 살아나면 넘겨받은 목록이 없다
         if (old != null) Play.kept = null
         val p = old ?: Play(applicationContext, conn, l, folder); play = p
+        if (b != null) p.begin = Play.KEEP   // 보던 화면이 되살아난 것이라 묻지 않고 이어서 튼다
         val dark = SystemBarStyle.dark(0); enableEdgeToEdge(dark, dark)
         window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         WindowCompat.getInsetsController(window, window.decorView).run { systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(WindowInsetsCompat.Type.systemBars()) }
@@ -133,6 +141,15 @@ class ViewerActivity : ComponentActivity() {
 
 private val BAR = Color(0xD9101418)
 
+/** 자막과 가사의 글자 크기(%). 영상과 소리를 따로 기억한다. */
+private object TextSize {
+    val all = listOf("작게" to 75, "보통" to 100, "크게" to 140, "아주 크게" to 190)
+    private val now = mutableStateMapOf<Boolean, Int>()
+    private fun key(audio: Boolean) = if (audio) "lyricSize" else "textSize"
+    fun get(audio: Boolean) = now.getOrElse(audio) { Core.num(key(audio)).takeIf { it > 0 } ?: 100 }
+    fun set(audio: Boolean, v: Int) { now[audio] = v; Core.num(key(audio), v) }
+}
+
 @Composable
 private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> Unit) {
     val act = LocalContext.current as Activity
@@ -148,10 +165,13 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
     var note by remember { mutableStateOf("") }
     var ask by remember { mutableStateOf(false) }
     var barH by remember { mutableIntStateOf(0) }
+    var words by remember { mutableStateOf(false) }   // 가사 전체 보기
     var auto by remember { mutableStateOf(Core.flag("autoNext", true)) }
     val e = items.getOrNull(pager.settledPage) ?: return
     val audio = ViewerActivity.isAudio(e)
     val video = ViewerActivity.isVideo(e) || audio   // 플레이어로 트는 것
+    val slide = audio || video && Core.num("swipe") == 1   // 좌우로 밀면 앞뒤로 이동
+    val lyrics = words && audio && play.lyrics.isNotEmpty()
 
     fun step(d: Int) {
         // 화면이 꺼져 있으면 넘기기 화면이 움직이지 않으므로, 소리는 먼저 틀고 화면이 따라오게 한다
@@ -164,11 +184,13 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
         else act.requestedOrientation = if (act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
     play.onNote = { note = it }
-    play.onEnd = {
+    play.onEnd = { more ->
         // 드라마를 이어 보게 다음 영상으로. 사이에 낀 사진은 건너뛴다.
-        val n = (pager.settledPage + 1..items.lastIndex).firstOrNull { ViewerActivity.isVideo(items[it]) }
-        if (audio) bars = true
-        else if (auto && n != null) scope.launch { pager.scrollToPage(n) } else bars = true
+        val all = play.repeat == Play.ALL
+        val n = (pager.settledPage + 1..items.lastIndex).firstOrNull { ViewerActivity.isVideo(items[it]) } ?: if (all) items.indexOfFirst(ViewerActivity::isVideo) else null
+        if (audio || !more || n == null || !auto && !all) bars = true
+        else if (n == pager.settledPage) play.again(0)
+        else { play.begin = Play.AUTO; scope.launch { pager.scrollToPage(n) } }
     }
 
     LaunchedEffect(e.path) { onPage(pager.settledPage); zoomed = false; if (!video) play.close() else if (play.entry != e) play.open(e) }
@@ -180,19 +202,21 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
     LaunchedEffect(bars, touched, play.playing, video) { if (bars && video && !audio && play.playing) { delay(4000); bars = false } }
     LifecycleStartEffect(Unit) { onStopOrDispose { play.save(); if (play.entry?.let(ViewerActivity::isAudio) != true) play.player.pause() } }
     DisposableEffect(Unit) { onDispose { if (play.playing && play.entry?.let(ViewerActivity::isAudio) == true) play.keep() else play.release() } }
-    BackHandler(locked) { note = "잠겨 있습니다. 화면을 눌러 자물쇠를 푸세요." }
+    BackHandler(lyrics && !locked) { words = false }
+    BackHandler(locked) { note = "잠김. 화면을 눌러 자물쇠를 푸세요" }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, pageSpacing = 12.dp, userScrollEnabled = !zoomed && !locked && !audio, key = { items[it].path }) { n ->
+        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, pageSpacing = 12.dp, userScrollEnabled = !zoomed && !locked && !slide, key = { items[it].path }) { n ->
             val x = items[n]; val current = pager.settledPage == n
-            if (!ViewerActivity.isImage(x)) VideoPage(play, current && play.entry == x, fit, locked, if (bars && !locked) barH else 0, { note = it }) { bars = !bars; touched++ }
+            if (!ViewerActivity.isImage(x)) VideoPage(play, current && play.entry == x, fit, locked, slide, lyrics, if (bars && !locked) barH else 0, { note = it }) { bars = !bars; touched++ }
             else ImagePage(conn, x, turns[x.path] ?: 0, current, { if (current) zoomed = it }) { bars = !bars }
         }
+        if (lyrics) Lyrics(play, locked, with(LocalDensity.current) { (if (bars && !locked) barH else 0).toDp() }) { bars = !bars; touched++ }
         if (video && play.waiting && play.error.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.Center))
         if (note.isNotEmpty()) Text(note, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 80.dp).background(BAR, RoundedCornerShape(10.dp)).padding(16.dp, 8.dp), Color.White)
         if (video && play.error.isNotEmpty()) Column(Modifier.align(Alignment.Center).padding(24.dp).background(BAR, RoundedCornerShape(14.dp)).padding(20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             Text(play.error, color = Color.White)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedButton({ play.open(e) }) { Text("다시 시도") }; Button({ Open.open(act, conn, e, folder, true) }) { Text("다른 앱으로 열기") } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedButton({ play.begin = Play.KEEP; play.open(e) }) { Text("다시 시도") }; Button({ Open.open(act, conn, e, folder, true) }) { Text("다른 앱으로 열기") } }
         }
 
         if (bars && locked) FilledTonalButton({ locked = false; touched++ }, Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(24.dp)) { Icon(Icons.Default.Lock, null); Spacer(Modifier.width(8.dp)); Text("잠금 풀기") }
@@ -214,7 +238,7 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { barH = it.height }.background(BAR).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = 14.dp)) {
-                if (video) VideoBar(play, audio, { touched++ }, ::step, { locked = true; bars = false; note = "잠갔습니다" }) { fit = (fit + 1) % 3; note = listOf("화면에 맞춤", "꽉 채우기", "늘리기")[fit]; touched++ }
+                if (video) VideoBar(play, audio, words, { words = !words; touched++ }, { note = it }, { touched++ }, ::step, { locked = true; bars = false; note = "잠갔습니다" }) { fit = (fit + 1) % 3; note = listOf("화면에 맞춤", "꽉 채우기", "늘리기")[fit]; touched++ }
                 else if (items.size > 1) {
                     var drag by remember { mutableStateOf<Float?>(null) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -227,6 +251,8 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
             }
         }
     }
+    if (play.asked > 0) AlertDialog({ play.answer(true) }, title = { Text("이어서 볼까요?") }, text = { Text("${Play.clock(play.asked)}까지 봤습니다") },
+        confirmButton = { Button({ play.answer(true) }) { Text("이어보기") } }, dismissButton = { TextButton({ play.answer(false) }) { Text("처음부터") } })
     if (ask) DeleteDialog(conn, listOf(e), { ask = false }) {
         if (video) play.close()
         if (items.size == 1) close() else items.remove(e)
@@ -235,7 +261,7 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
 
 /** 아래쪽 재생 막대 */
 @Composable
-private fun VideoBar(play: Play, audio: Boolean, touch: () -> Unit, step: (Int) -> Unit, lock: () -> Unit, fit: () -> Unit) {
+private fun VideoBar(play: Play, audio: Boolean, words: Boolean, showWords: () -> Unit, say: (String) -> Unit, touch: () -> Unit, step: (Int) -> Unit, lock: () -> Unit, fit: () -> Unit) {
     var drag by remember { mutableStateOf<Float?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(Play.clock(drag?.toLong() ?: play.at), color = Color.White)
@@ -248,15 +274,32 @@ private fun VideoBar(play: Play, audio: Boolean, touch: () -> Unit, step: (Int) 
         IconButton({ step(1) }) { Icon(painterResource(R.drawable.ic_next), "다음", tint = Color.White) }
     }
     val tools = @Composable {
-        Picker("자막", play.choices(C.TRACK_TYPE_TEXT), touch)
+        if (audio && play.lyrics.isNotEmpty()) TextButton(showWords) { Text(if (words) "가사 접기" else "가사 전체") }
+        val text = play.choices(C.TRACK_TYPE_TEXT)
+        Picker("자막", text, touch)
+        if (text.isNotEmpty()) Picker("글자 크기", TextSize.all.map { (n, v) -> Play.Choice(n, v == TextSize.get(audio)) { TextSize.set(audio, v) } }, touch)
         Picker("소리", play.choices(C.TRACK_TYPE_AUDIO).takeIf { it.size > 1 }.orEmpty(), touch)
         Picker("배속 ${"%.2f".format(play.speed).trimEnd('0').trimEnd('.')}x", listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).map { s -> Play.Choice("${s}x", s == play.speed) { play.rate(s) } }, touch)
+        val a = play.loopA; val b = play.loopB
+        Picker(if (b != null) "구간 반복" else if (a != null) "구간 끝 정하기" else listOf("반복", "전체 반복", "한 파일 반복")[play.repeat] + if (audio && play.shuffle) " · 섞기" else "", buildList {
+            listOf("반복 안 함", "폴더 전체 반복", "이 파일만 반복").forEachIndexed { i, n -> add(Play.Choice(n, play.repeat == i) { play.repeat(i) }) }
+            if (audio) add(Play.Choice("섞어 듣기", play.shuffle) { play.shuffle(!play.shuffle) })
+            add(Play.Choice("여기를 구간 시작으로" + (a?.let { " (${Play.clock(it)})" } ?: ""), a != null) { play.loop(play.player.currentPosition, null); say("구간 시작 ${Play.clock(play.player.currentPosition)}") })
+            if (a != null) add(Play.Choice("여기를 구간 끝으로" + (b?.let { " (${Play.clock(it)})" } ?: ""), b != null) { val t = play.player.currentPosition; if (t < a + 1000) say("구간 끝은 시작보다 뒤여야 합니다") else { play.loop(a, t); say("${Play.clock(a)} ~ ${Play.clock(t)} 반복") } })
+            if (a != null) add(Play.Choice("구간 반복 끄기", false) { play.loop(null, null) })
+        }, touch)
+        Picker(when (Sleep.left) { 0 -> "타이머"; Sleep.FILE -> "이 파일까지"; else -> "타이머 ${Sleep.left}분" }, buildList {
+            add(Play.Choice("끄기", Sleep.left == 0) { Sleep.set(0) })
+            listOf(15, 30, 45, 60, 90).forEach { m -> add(Play.Choice("${m}분 뒤 멈춤", false) { Sleep.set(m); say("${m}분 뒤에 멈춥니다") }) }
+            add(Play.Choice("이 파일이 끝나면 멈춤", Sleep.left == Sleep.FILE) { Sleep.set(Sleep.FILE); say("이 파일이 끝나면 멈춥니다") })
+        }, touch)
         if (!audio) TextButton(fit) { Text("비율") }
         TextButton(lock) { Text("잠금") }
     }
     // 가로로 넓으면 한 줄로 합쳐 영상을 덜 가린다
-    if (LocalConfiguration.current.screenWidthDp >= 600) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.weight(1f)); buttons(); Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.End) { tools() }
+    val wide = LocalConfiguration.current.screenWidthDp
+    if (wide >= 600) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (wide >= 1100) Spacer(Modifier.weight(1f)); buttons(); Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.End) { tools() }
     } else {
         Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) { buttons() }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.Center) { tools() }
@@ -275,10 +318,10 @@ private fun Picker(name: String, l: List<Play.Choice>, touch: () -> Unit) {
     }
 }
 
-/** 두 번 탭: 왼쪽 10초 뒤로, 오른쪽 10초 앞으로, 가운데 멈춤. 위아래로 밀기: 왼쪽 밝기, 오른쪽 음량. 소리는 좌우로 밀어 앞뒤로 옮긴다. */
+/** 두 번 탭: 왼쪽 10초 뒤로, 오른쪽 10초 앞으로, 가운데 멈춤. 위아래로 밀기: 왼쪽 밝기, 오른쪽 음량. slide 면 좌우로 밀어 앞뒤로 옮긴다. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: Int, note: (String) -> Unit, onTap: () -> Unit) {
+private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, slide: Boolean, plain: Boolean, bar: Int, note: (String) -> Unit, onTap: () -> Unit) {
     val act = LocalContext.current as Activity
     val tap by rememberUpdatedState(onTap); val say by rememberUpdatedState(note)
     val sound = play.entry?.takeIf { on && ViewerActivity.isAudio(it) }
@@ -305,13 +348,13 @@ private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: I
                 say((if (left) "밝기 " else "음량 ") + "${(v * 100).roundToInt()}%")
             }
         }
-        .pointerInput(on, locked, sound != null) {
-            if (sound == null || locked) return@pointerInput
+        .pointerInput(on, locked, slide) {
+            if (!on || !slide || locked) return@pointerInput
             var from = 0L; var to = 0L; var x = 0f
             detectHorizontalDragGestures(onDragStart = { from = play.player.currentPosition; to = from; x = 0f }, onDragEnd = { play.seek(to) }) { c, d ->
                 c.consume(); x += d
-                // 끝에서 끝까지 밀면 2분, 긴 파일은 전체의 1/5
-                to = (from + (x / size.width * maxOf(120_000, play.total / 5)).toLong()).coerceIn(0, maxOf(0, play.total))
+                // 끝에서 끝까지 밀면 2분, 긴 소리는 전체의 1/5, 긴 영상은 1/20
+                to = (from + (x / size.width * maxOf(120_000, play.total / if (play.entry?.let(ViewerActivity::isAudio) == true) 5 else 20)).toLong()).coerceIn(0, maxOf(0, play.total))
                 say("${Play.clock(to)}  (${if (to < from) "−" else "+"}${Play.clock(kotlin.math.abs(to - from))})")
             }
         }, Alignment.Center) {
@@ -322,25 +365,49 @@ private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, bar: I
             if (Build.VERSION.SDK_INT >= 31) Image(pic, null, Modifier.fillMaxSize().blur(48.dp), alpha = .4f, contentScale = ContentScale.Crop)
             Image(pic, "표지", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
+        var area by remember { mutableStateOf(IntSize.Zero) }
         if (on) AndroidView({ c ->
             PlayerView(c).apply {
                 useController = false; artworkDisplayMode = PlayerView.ARTWORK_DISPLAY_MODE_OFF; isClickable = false; setShutterBackgroundColor(android.graphics.Color.BLACK)
                 subtitleView?.setStyle(CaptionStyleCompat(android.graphics.Color.WHITE, 0, 0, CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null))
             }
-        }, Modifier.fillMaxSize(), onRelease = { it.player = null }) { v ->
+        }, Modifier.fillMaxSize().onSizeChanged { area = it }, onRelease = { it.player = null }) { v ->
             v.setShutterBackgroundColor(if (sound != null) 0 else android.graphics.Color.BLACK); v.videoSurfaceView?.visibility = if (sound != null) View.GONE else View.VISIBLE
             v.player = play.player
             v.resizeMode = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL)[fit]
             // 막대가 나와 있으면 자막을 그 위로 올린다
-            val vs = play.player.videoSize; val full = v.height.toFloat().coerceAtLeast(1f)
-            val h = if (fit == 0 && vs.width > 0) minOf(full, v.width * vs.height / (vs.width * 1f)) else full
+            val vs = play.shape; val full = area.height.toFloat()
+            if (full <= 0) return@AndroidView   // 크기가 정해지면 다시 불린다
+            val h = if (fit == 0 && vs.width > 0) minOf(full, area.width * vs.height / (vs.width * 1f)) else full
             // VTT 처럼 자리를 정해 둔 자막은 아래 여백을 무시하므로 자막 칸 자체를 줄이고, 글자가 같이 작아지지 않게 맞춘다
             val pad = (bar - (full - h) / 2).coerceIn(0f, h * .6f)
-            v.subtitleView?.run { setPadding(0, 0, 0, pad.roundToInt()); setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * h / (h - pad)) }
+            val k = TextSize.get(sound != null) / 100f
+            v.subtitleView?.run { visibility = if (plain) View.GONE else View.VISIBLE; setPadding(0, 0, 0, pad.roundToInt()); setApplyEmbeddedFontSizes(k == 1f); setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * k * h / (h - pad)) }
         } else CircularProgressIndicator(color = Color.DarkGray)
         if (sound != null && pic == null) Column(Modifier.align(BiasAlignment(0f, -.4f)).fillMaxWidth().padding(horizontal = 32.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
             Icon(painterResource(R.drawable.ic_audio), null, Modifier.size(110.dp), MaterialTheme.colorScheme.primary)
             Text(sound.name.substringBeforeLast('.'), color = Color.White, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** 가사 전체. 지금 줄을 따라가고, 줄을 누르면 거기로 옮긴다. */
+@Composable
+private fun Lyrics(play: Play, locked: Boolean, bar: Dp, onTap: () -> Unit) {
+    val l = play.lyrics; val size = TextSize.get(true) / 100f
+    val now = l.indexOfLast { it.first <= play.at + 200 }
+    val state = rememberLazyListState(now.coerceAtLeast(0))
+    val drag by state.interactionSource.collectIsDraggedAsState()
+    var follow by remember { mutableStateOf(true) }
+    val tap by rememberUpdatedState(onTap)
+    // 손으로 넘겨 보는 동안에는 따라가지 않는다
+    LaunchedEffect(drag) { if (drag) follow = false else if (!follow) { delay(4000); follow = true } }
+    LaunchedEffect(now, follow, l) { if (follow) state.animateScrollToItem(now.coerceAtLeast(0)) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xCC000000)).pointerInput(Unit) { detectTapGestures { tap() } }.safeDrawingPadding().padding(top = 56.dp, bottom = bar)) {
+        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(24.dp, maxHeight * .35f)) {
+            itemsIndexed(l) { i, (at, text) ->
+                Text(text, Modifier.fillMaxWidth().clickable(enabled = !locked) { play.seek(at); follow = true }.padding(vertical = 10.dp), if (i == now) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = .65f), (20 * size).sp, lineHeight = (28 * size).sp, textAlign = TextAlign.Center)
+            }
         }
     }
 }
@@ -350,7 +417,7 @@ private const val MAX = 4096   // 이보다 크면 화면에 못 올리는 기�
 
 private suspend fun picture(conn: String?, e: Entry): Drawable = gate.withPermit { withContext(Dispatchers.IO) {
     val src = if (conn == null) ImageDecoder.createSource(File(e.path)) else {
-        if (e.size > 150_000_000) throw Refused("너무 큰 사진입니다. 다른 앱으로 열어 보세요.")
+        if (e.size > 150_000_000) throw Refused("너무 큰 사진입니다. 다른 앱으로 열어 보세요")
         ImageDecoder.createSource(ByteBuffer.wrap(Core.again(conn) { fs -> fs.read(e.path).use { i ->
             val o = java.io.ByteArrayOutputStream(maxOf(1024, e.size.toInt())); val b = ByteArray(1 shl 17)
             while (true) { ensureActive(); val n = i.read(b); if (n < 0) break; o.write(b, 0, n) }

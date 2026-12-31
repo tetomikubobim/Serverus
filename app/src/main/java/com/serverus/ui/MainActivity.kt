@@ -47,7 +47,7 @@ fun AppTheme(content: @Composable () -> Unit) = MaterialTheme(darkColorScheme(
 
 class MainActivity : ComponentActivity() {
     private lateinit var panes: List<Pane>
-    private val desk = Desk()
+    private lateinit var desk: Desk
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
         val dark = SystemBarStyle.dark(0)
         enableEdgeToEdge(dark, dark)
         panes = listOf(Pane("0", lifecycleScope), Pane("1", lifecycleScope))
+        desk = Desk(Core.flag("flip", false)) { Core.flag("flip", false, it) }
+        savedInstanceState?.getIntArray("order")?.let { o -> desk.order = o.toList(); desk.focus = savedInstanceState.getInt("focus") }
         savedInstanceState?.let { b -> panes.forEachIndexed { i, p -> b.getString("p$i")?.let { p.go(b.getString("c$i"), it) } } }
         fromNotice(intent)
         Thread { Update.checkQuietly() }.start()
@@ -80,7 +82,7 @@ class MainActivity : ComponentActivity() {
         if (Config.load(filesDir).enabled) runCatching { ServerService.send(this, ServerService.ACTION_ENSURE) }
     }
 
-    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); panes.forEachIndexed { i, p -> o.putString("p$i", p.path); o.putString("c$i", p.conn) } }
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putIntArray("order", desk.order.toIntArray()); o.putInt("focus", desk.focus); panes.forEachIndexed { i, p -> o.putString("p$i", p.path); o.putString("c$i", p.conn) } }
 
     @Composable
     private fun Root() {
@@ -93,15 +95,15 @@ class MainActivity : ComponentActivity() {
         UpdateDialog()
         val wide = LocalConfiguration.current.screenWidthDp >= 840
         val dual = wide && Look.dual
-        val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "로컬 서버" to painterResource(R.drawable.ic_disk), "다른 서버" to painterResource(R.drawable.ic_cloud), "설정" to rememberVectorPainter(Icons.Default.Settings))
+        val tabs = listOf("파일" to painterResource(R.drawable.ic_folder), "작업" to painterResource(R.drawable.ic_swap), "내 서버" to painterResource(R.drawable.ic_disk), "연결" to painterResource(R.drawable.ic_cloud), "설정" to rememberVectorPainter(Icons.Default.Settings))
         val body: @Composable (Modifier) -> Unit = { m -> Column(m) { Box(Modifier.weight(1f)) { when (tab) {
             0 -> if (allowed) ExplorerScreen(panes, dual, desk) { moveTaskToBack(true) } else Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-                Text("파일을 보려면 '모든 파일 접근' 권한이 필요합니다.")
+                Text("파일을 보려면 '모든 파일 접근' 을 허용하세요")
                 Button({ startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }) { Text("허용하기") }
             }
             3 -> {
                 BackHandler { tab = 0 }
-                ServersScreen(if (!dual) "누르면 파일 탭에서 열립니다" else "누르면 파일 탭의 ${if (desk.focus == 0) "왼쪽" else "오른쪽"} 창에서 열립니다") { c -> panes[if (dual) desk.focus else 0].go(c.id, c.path); tab = 0 }
+                ServersScreen { c -> panes[desk.place(panes.map { it.conn }, c.id, dual)].go(c.id, c.path); tab = 0 }
             }
             1 -> JobsScreen()
             4 -> { BackHandler { tab = 0 }; SettingsScreen(panes) }

@@ -35,8 +35,7 @@ fun DeleteDialog(conn: String?, items: List<Entry>, close: () -> Unit, done: () 
     AlertDialog(close, title = { Text(if (conn == null) "삭제할까요?" else "완전히 지울까요?") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(Jobs.label(items))
-            if (conn == null) Text("휴지통으로 보낸 파일은 되돌릴 수 있습니다. 휴지통은 탐색기 처음 화면(집 모양)이나 ⋮ 메뉴에서 엽니다.")
-            Text(if (conn == null) "바로 삭제하면 되돌릴 수 없습니다." else "서버의 파일은 휴지통을 거치지 않아 되돌릴 수 없습니다.", color = red)
+            Text(if (conn == null) "바로 삭제하면 되돌릴 수 없습니다" else "휴지통 없이 지워져 되돌릴 수 없습니다", color = red)
         }
     }, confirmButton = {
         Row {
@@ -81,19 +80,19 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
     fun work(p: Pane?, f: () -> Unit) { busy = true; scope.launch { withContext(Dispatchers.IO) { runCatching(f) }.onSuccess { p?.selected = emptySet(); p?.refresh(); set(null) }.onFailure { error = Core.message(it); busy = false } } }
 
     @Composable
-    fun box(title: String, ok: String, enabled: Boolean = true, onOk: () -> Unit, extra: @Composable () -> Unit = {}, body: @Composable ColumnScope.() -> Unit) = AlertDialog(
+    fun box(title: String, ok: String, enabled: Boolean = true, onOk: () -> Unit, extra: @Composable () -> Unit = {}, no: Boolean = true, body: @Composable ColumnScope.() -> Unit) = AlertDialog(
         onDismissRequest = { if (!busy) set(null) }, modifier = Modifier.imePadding().widthIn(max = 620.dp),
         properties = DialogProperties(decorFitsSystemWindows = false, usePlatformDefaultWidth = false), title = { Text(title) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) { body(); if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error) } },
         confirmButton = { Row { extra(); TextButton(onOk, enabled = enabled && !busy) { Text(if (busy) "하는 중…" else ok) } } },
-        dismissButton = { TextButton({ set(null) }) { Text("닫기") } },
+        dismissButton = { if (no) TextButton({ set(null) }) { Text("닫기") } },
     )
 
     when (a) {
         is Ask.Paste -> box("같은 이름이 ${a.same}개 있습니다", "둘 다 두기", onOk = { set(null); start(a.clip, a.pane, Clash.KEEP_BOTH) }, extra = {
             TextButton({ set(null); start(a.clip, a.pane, Clash.SKIP) }) { Text("건너뛰기") }
             TextButton({ set(null); start(a.clip, a.pane, Clash.REPLACE) }) { Text("덮어쓰기") }
-        }) { Text("폴더는 합치고, 겹치는 파일에만 적용합니다.") }
+        }) { Text("폴더는 합치고, 겹치는 파일에만 적용합니다") }
 
         is Ask.Delete -> DeleteDialog(a.pane.conn, a.items, { set(null) }) { a.pane.selected = emptySet() }
 
@@ -148,7 +147,7 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
                 OutlinedTextField(n, { n = it }, label = { Text("파일 이름") }, suffix = { Text(if (seven) ".7z" else ".zip") }, singleLine = true)
                 Row { FilterChip(!seven, { seven = false }, { Text("ZIP") }); Spacer(Modifier.width(8.dp)); FilterChip(seven, { seven = true }, { Text("7z") }) }
                 if (seven) OutlinedTextField(pw, { pw = it }, label = { Text("암호 (선택)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                else Text("암호를 걸려면 7z 를 고르세요.", style = MaterialTheme.typography.bodySmall)
+                else Text("암호는 7z 만 걸 수 있습니다", style = MaterialTheme.typography.bodySmall)
                 if (!bad.isNullOrEmpty()) Text(bad, color = MaterialTheme.colorScheme.error)
             }
         }
@@ -158,7 +157,7 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
             box("압축 풀기", "풀기", onOk = { Jobs.add("풀기: ${a.e.name}") { j -> Jobs.scanMedia(listOf(Archive.extract(File(a.e.path), pw.ifEmpty { null }, j).path)) }; set(null) }, extra = {
                 TextButton({ set(null); Open.open(ctx, null, a.e, emptyList()) }) { Text("다른 앱으로") }
             }) {
-                Text("${a.e.name} 을(를) 같은 위치의 새 폴더에 풉니다.")
+                Text("${a.e.name}\n같은 위치의 새 폴더에 풉니다")
                 OutlinedTextField(pw, { pw = it }, label = { Text("암호 (걸려 있을 때만)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             }
         }
@@ -171,14 +170,14 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
                     value = Triple(b, n, false)
                 } }
             }
-            box("정보", "확인", onOk = { set(null) }) {
+            box("정보", "닫기", onOk = { set(null) }, no = false) {
                 Text(Jobs.label(a.items))
                 a.items.singleOrNull()?.let { Text(it.path); if (it.time > 0) Text("바뀐 날짜 " + DateFormat.getDateTimeInstance().format(Date(it.time))) }
                 Text("${Formatter.formatFileSize(ctx, sum.first)} (${"%,d".format(sum.first)} 바이트), 파일 ${sum.second}개" + if (sum.third) " 세는 중…" else "")
             }
         }
 
-        is Ask.EmptyTrash -> box("휴지통을 비울까요?", "비우기", onOk = { Jobs.emptyTrash(); set(null) }) { Text("되돌릴 수 없습니다.") }
+        is Ask.EmptyTrash -> box("휴지통을 비울까요?", "비우기", onOk = { Jobs.emptyTrash(); set(null) }) { Text("되돌릴 수 없습니다") }
 
         is Ask.Server -> {
             val c = a.c; val f = a.found
@@ -190,7 +189,7 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
             var pw by remember { mutableStateOf(c?.password ?: "") }
             var path by remember { mutableStateOf(c?.path ?: "/") }
             val p = port.toIntOrNull()?.takeIf { it in 1..65535 }
-            box(if (c == null) "서버 추가" else "서버 고치기", "확인하고 저장", host.isNotBlank() && p != null, {
+            box(if (c == null) "서버 추가" else "서버 수정", "저장", host.isNotBlank() && p != null, {
                 val h = host.trim().substringAfter("://").trim('/', '\\')
                 val n = Conn(c?.id ?: java.util.UUID.randomUUID().toString(), name.trim().ifEmpty { h }, proto, h, p!!, user.trim(), pw, "/" + path.trim().trim('/'))
                 work(null) { Core.connect(n).use { it.list(n.path) }; Core.put(n) }
@@ -213,7 +212,7 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
                     OutlinedTextField(name, { name = it }, Modifier.weight(1f), label = { Text("표시할 이름") }, singleLine = true, keyboardOptions = next)
                     OutlinedTextField(path, { path = it }, Modifier.weight(1f), label = { Text("처음 열 폴더") }, singleLine = true)
                 }
-                if ("다릅니다" in error) TextButton({ Core.forgetPin(Conn(name = "", proto = proto, host = host.trim(), port = p ?: 0, user = "", password = "")); error = "" }) { Text("서버를 새로 설치했습니다 (새 인증서 받아들이기)") }
+                if ("다릅니다" in error) TextButton({ Core.forgetPin(Conn(name = "", proto = proto, host = host.trim(), port = p ?: 0, user = "", password = "")); error = "" }) { Text("새 인증서 받아들이기") }
             }
         }
     }

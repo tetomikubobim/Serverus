@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 /** 넓은 화면에서 창을 둘로 나눌지. 바꾸면 바로 반영되도록 상태로 둔다. */
 object Look { private var on by mutableStateOf(Core.flag("dual", true)); var dual: Boolean get() = on; set(v) { on = v; Core.flag("dual", true, v) } }
 
-/** 설정은 모두 여기서 바꾼다. 로컬 서버 탭은 켜고 끄기와 상태만 보여 준다. */
+/** 설정은 모두 여기서 바꾼다. 내 서버 탭은 켜고 끄기와 상태만 보여 준다. */
 @SuppressLint("BatteryLife")
 @Composable
 fun SettingsScreen(panes: List<Pane>) {
@@ -42,21 +42,26 @@ fun SettingsScreen(panes: List<Pane>) {
     // 알림에서 서버를 끄는 등 다른 곳에서 바뀐 값을 덮어쓰지 않도록 저장할 때마다 새로 읽는다
     fun change(f: (Config) -> Config) { val c = f(Config.load(ctx.filesDir)); Config.save(ctx.filesDir, c); cfg = c; if (active) ServerService.send(ctx, ServerService.ACTION_RELOAD) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("설정", style = MaterialTheme.typography.headlineMedium)
+    Page { side -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(side, 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Title("설정")
 
         Section("사진, 영상, 소리") {
             With("영상 열기", OpenWith.VIDEO)
             With("사진 열기", OpenWith.IMAGE)
             With("소리 열기", OpenWith.AUDIO)
-            Text("기본 앱은 이 기기에서 그 형식에 정해 둔 앱입니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             var next by remember { mutableStateOf(Core.flag("autoNext", true)) }
-            Toggle("다음 파일 이어서 재생", "내장 플레이어에서 영상이나 소리가 끝나면 다음 것을 틉니다", next) { next = it; Core.flag("autoNext", true, it) }
+            Toggle("다음 파일 이어서 재생", "", next) { next = it; Core.flag("autoNext", true, it) }
+            Pick("영상 시작 위치", "start", listOf("이어보기", "처음부터"))
+            var ask by remember { mutableStateOf(Core.flag("askStart", false)) }
+            Toggle("이어볼지 매번 묻기", "", ask) { ask = it; Core.flag("askStart", false, it) }
+            Pick("영상을 좌우로 밀면", "swipe", listOf("파일 넘기기", "앞뒤로 이동"))
+            var dac by remember { mutableStateOf(Core.flag("dac", true)) }
+            Toggle("외장 DAC 고음질 출력", "소리가 이상하면 끄세요", dac) { dac = it; Core.flag("dac", true, it) }
         }
 
         Section("탐색기") {
-            if (LocalConfiguration.current.screenWidthDp >= 840) Toggle("두 창으로 보기", "왼쪽과 오른쪽에 다른 폴더를 엽니다", Look.dual) { Look.dual = it }
-            Toggle("숨은 파일 보기", "이름이 점(.)으로 시작하는 파일", panes.all { it.hidden }) { v -> panes.forEach { if (it.hidden != v) it.toggleHidden() } }
+            if (LocalConfiguration.current.screenWidthDp >= 840) Toggle("두 창으로 보기", "", Look.dual) { Look.dual = it }
+            Toggle("숨김 파일 보기", "", panes.all { it.hidden }) { v -> panes.forEach { if (it.hidden != v) it.toggleHidden() } }
         }
 
         Section("서버 계정") {
@@ -68,11 +73,11 @@ fun SettingsScreen(panes: List<Pane>) {
         }
 
         Section("서버 종류") {
-            Kind("SMB", "PC 드라이브 연결용 · 서버를 켜면 같이 켜짐", cfg.smbPort, true, null) { v -> change({ it.copy(smbPort = v) }) }
-            Kind("HTTP / WebDAV", "브라우저, 휴대폰 앱", cfg.httpPort, cfg.http, { v -> change({ it.copy(http = v) }) }) { v -> change({ it.copy(httpPort = v) }) }
+            Kind("SMB", "PC 드라이브 · 항상 켜짐", cfg.smbPort, true, null) { v -> change({ it.copy(smbPort = v) }) }
+            Kind("HTTP / WebDAV", "브라우저 · 휴대폰 앱", cfg.httpPort, cfg.http, { v -> change({ it.copy(http = v) }) }) { v -> change({ it.copy(httpPort = v) }) }
             Kind("SFTP", "암호화 전송", cfg.sftpPort, cfg.sftp, { v -> change({ it.copy(sftp = v) }) }) { v -> change({ it.copy(sftpPort = v) }) }
-            Kind("FTP / FTPS", "일반 FTP 는 비밀번호가 암호화되지 않음", cfg.ftpPort, cfg.ftp, { v -> change({ it.copy(ftp = v) }) }) { v -> change({ it.copy(ftpPort = v) }) }
-            Kind("DLNA", "켜면 같은 네트워크의 누구나 로그인 없이 사진·영상을 볼 수 있음", null, cfg.dlna, { v -> change({ it.copy(dlna = v) }) }) {}
+            Kind("FTP / FTPS", "FTP 는 비밀번호가 암호화되지 않음", cfg.ftpPort, cfg.ftp, { v -> change({ it.copy(ftp = v) }) }) { v -> change({ it.copy(ftpPort = v) }) }
+            Kind("DLNA", "같은 네트워크 누구나 로그인 없이 봄", null, cfg.dlna, { v -> change({ it.copy(dlna = v) }) }) {}
         }
 
         Section("권한") {
@@ -84,9 +89,9 @@ fun SettingsScreen(panes: List<Pane>) {
                 onPauseOrDispose { }
             }
             fun open(action: String) = ctx.startActivity(Intent(action, Uri.parse("package:" + ctx.packageName)))
-            Allow("모든 파일 접근", "파일을 보고 공유하는 데 필요", files) { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) }
-            Allow("배터리 최적화 제외", "화면이 꺼져도 서버가 안 끊기게", battery) { open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) }
-            Allow("알림", "서버 상태와 새 버전 알림", notice) { ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }
+            Allow("모든 파일 접근", "", files) { open(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) }
+            Allow("배터리 최적화 제외", "화면이 꺼져도 서버 유지", battery) { open(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) }
+            Allow("알림", "서버 상태 · 새 버전", notice) { ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }
         }
 
         Section("앱") {
@@ -97,26 +102,30 @@ fun SettingsScreen(panes: List<Pane>) {
                 Column(Modifier.weight(1f)) { Text("Serverus ${Update.current}"); if (said.isNotEmpty()) Text(said, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 Button({ said = "확인하는 중…"; scope.launch {
                     val r = withContext(Dispatchers.IO) { runCatching { Update.check() } }
-                    said = r.exceptionOrNull()?.let { "확인하지 못했습니다: " + Update.message(it) } ?: if (r.getOrNull() == null) "최신 버전입니다" else { Update.show = true; "새 버전 ${r.getOrNull()!!.version}" }
+                    said = r.exceptionOrNull()?.let { "확인 실패: " + Update.message(it) } ?: if (r.getOrNull() == null) "최신 버전입니다" else { Update.show = true; "새 버전 ${r.getOrNull()!!.version}" }
                 } }, enabled = said != "확인하는 중…") { Text("업데이트 확인") }
             }
-            Toggle("새 버전 알림", "하루에 한 번 확인합니다", auto) { auto = it; Update.auto = it }
+            Toggle("새 버전 알림", "", auto) { auto = it; Update.auto = it }
         }
-    }
+    } }
 }
 
 @Composable
-private fun With(title: String, key: String) {
-    var now by remember { mutableStateOf(OpenWith.get(key)) }
-    Text(title)
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        OpenWith.entries.forEachIndexed { i, w -> SegmentedButton(now == w, { now = w; Core.num(key, i) }, SegmentedButtonDefaults.itemShape(i, OpenWith.entries.size)) { Text(w.label, maxLines = 1) } }
-    }
+private fun With(title: String, key: String) = Pick(title, key, OpenWith.entries.map { it.label })
+
+/** 여럿 가운데 하나를 고른다. 고른 번호를 key 에 저장한다. */
+@Composable
+private fun Pick(title: String, key: String, names: List<String>) {
+    var now by remember { mutableIntStateOf(Core.num(key).coerceIn(names.indices)) }
+    val row: @Composable (Modifier) -> Unit = { m -> SingleChoiceSegmentedButtonRow(m) {
+        names.forEachIndexed { i, n -> SegmentedButton(now == i, { now = i; Core.num(key, i) }, SegmentedButtonDefaults.itemShape(i, names.size), icon = {}) { Text(n, maxLines = 1) } }
+    } }
+    if (LocalConfiguration.current.screenWidthDp >= 600) Row(verticalAlignment = Alignment.CenterVertically) { Text(title, Modifier.weight(1f)); row(Modifier.width(360.dp)) } else { Text(title); row(Modifier.fillMaxWidth()) }
 }
 
 @Composable
 private fun Line(title: String, note: String, end: @Composable () -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    Column(Modifier.weight(1f)) { Text(title); Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    Column(Modifier.weight(1f)) { Text(title); if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     end()
 }
 

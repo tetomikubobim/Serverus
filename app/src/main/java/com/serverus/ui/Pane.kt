@@ -38,8 +38,11 @@ class Pane(private val key: String, private val scope: CoroutineScope) {
     val scroll = HashMap<String, Pair<Int, Int>>()
     private var job: Job? = null
 
-    val title get() = when { trash -> "휴지통"; path == null -> "처음"; else -> path!! }
+    val title get() = when { trash -> "휴지통"; path == null -> "저장소"; else -> path!! }
+    val atHome get() = path == null && !trash
     val atRoot get() = path == null || path == "/" || (conn == null && com.serverus.core.Trash.volumes().any { it.second.path == path })
+    /** 서버의 맨 위 폴더. 여기서 위로 가면 서버를 나간다 */
+    val atTop get() = conn != null && path != null && (atRoot || path == connection()?.path?.trimEnd('/')?.ifEmpty { "/" })
     fun connection(): Conn? = Core.conn(conn)
 
     /** 화면에 나오는 것들 (정렬 전) */
@@ -67,8 +70,7 @@ class Pane(private val key: String, private val scope: CoroutineScope) {
     fun up() {
         val p = path
         if (p == null) { if (trash) home(); return }
-        val top = if (conn == null) null else connection()?.path?.trimEnd('/')?.ifEmpty { "/" }
-        if (atRoot || p == top) home() else go(conn, Paths.parent(p))
+        if (atRoot || atTop) home() else go(conn, Paths.parent(p))
     }
 
     /** 뒤로 가기를 여기서 처리했으면 true */
