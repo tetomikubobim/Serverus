@@ -65,7 +65,7 @@ sealed interface Ask {
     data class Rename(val pane: Pane, val items: List<Entry>) : Ask
     data class NewFolder(val pane: Pane) : Ask
     data class Zip(val pane: Pane, val items: List<Entry>) : Ask
-    data class Unzip(val e: Entry, val wrong: String) : Ask
+    data class Unzip(val pane: Pane, val items: List<Entry>) : Ask
     data class Info(val pane: Pane, val items: List<Entry>) : Ask
     data class Server(val c: Conn?, val found: Found? = null) : Ask
     data object EmptyTrash : Ask
@@ -181,20 +181,25 @@ private fun PaneView(p: Pane, mod: Modifier, two: Boolean, active: Boolean, onFo
                 if (p.path != null) {
                     IconButton({ onFocus(); p.query = "" }) { Icon(Icons.Default.Search, "검색") }
                     Box {
+                        IconButton({ onFocus(); sorting = true }) { Icon(painterResource(R.drawable.ic_sort), "정렬과 보기") }
+                        DropdownMenu(sorting, { sorting = false }) { Column(Modifier.padding(16.dp, 4.dp)) {
+                            Picks("정렬", Sort.entries.map { it.label }, p.sort.ordinal) { p.sortBy(Sort.entries[it]) }
+                            Picks("보기", listOf("목록", "격자"), if (p.grid) 1 else 0) { p.showGrid(it == 1) }
+                            Picks("보기 크기", Zoom.entries.map { it.label }, p.zoom.ordinal) { p.zoomTo(Zoom.entries[it]) }
+                        } }
+                    }
+                    Box {
                         IconButton({ onFocus(); menu = true }) { Icon(Icons.Default.MoreVert, "메뉴") }
                         DropdownMenu(menu, { menu = false }) {
                             @Composable fun item(t: String, f: () -> Unit) = DropdownMenuItem({ Text(t) }, { menu = false; f() })
                             if (vis.isNotEmpty()) item(if (every) "선택 해제" else "모두 선택") { pickAll() }
                             item("새 폴더") { ask(Ask.NewFolder(p)) }
                             item("새로 고침") { p.refresh() }
-                            item("정렬: ${p.sort.label}") { sorting = true }
-                            item(if (p.grid) "목록으로 보기" else "격자로 보기") { p.toggleGrid() }
                             item(if (p.hidden) "숨김 파일 감추기" else "숨김 파일 보기") { p.toggleHidden() }
                             item(if ((p.conn to p.path!!) in Core.favorites()) "즐겨찾기 빼기" else "즐겨찾기 추가") { Core.toggleFavorite(p.conn, p.path!!) }
                             if (onSide != null) item(if (two) "좌우 바꾸기" else "옆에 창 열기", onSide)
                             if (p.conn == null) item("휴지통") { p.openTrash() }
                         }
-                        DropdownMenu(sorting, { sorting = false }) { Sort.entries.forEach { s -> DropdownMenuItem({ Text(s.label) }, { sorting = false; p.sortBy(s) }, trailingIcon = { if (s == p.sort) Icon(Icons.Default.Check, null) }) } }
                     }
                 }
                 if (two) IconButton(onClose) { Icon(Icons.Default.Close, "창 닫기") }
@@ -214,7 +219,7 @@ private fun PaneView(p: Pane, mod: Modifier, two: Boolean, active: Boolean, onFo
                     when {
                         p.selected.isNotEmpty() -> p.toggle(e)
                         e.isDir -> p.go(p.conn, e.path)
-                        Archive.isArchive(e.name) && p.conn == null -> ask(Ask.Unzip(e, ""))
+                        Archive.isArchive(e.name) -> ask(Ask.Unzip(p, listOf(e)))
                         ViewerActivity.show(ctx, p.conn, p.shown(), e, p.all) -> {}
                         else -> Open.open(ctx, p.conn, e, p.all, OpenWith.of(e) == OpenWith.ASK)
                     }
@@ -241,10 +246,9 @@ private fun PaneView(p: Pane, mod: Modifier, two: Boolean, active: Boolean, onFo
                             @Composable fun item(t: String, f: () -> Unit) = DropdownMenuItem({ Text(t) }, { more = false; f() })
                             if (toOther != null) { item("복사") { clip(false) }; item("이동") { clip(true) } }
                             if (p.deep == null || l.size == 1) item("이름 변경") { ask(Ask.Rename(p, l)) }
-                            if (p.conn == null) {
-                                item("압축") { ask(Ask.Zip(p, l)) }
-                                if (l.none { it.isDir }) item("공유") { Open.share(ctx, l) }
-                            }
+                            if (l.isNotEmpty() && l.all { !it.isDir && Archive.isArchive(it.name) }) item("압축 풀기") { ask(Ask.Unzip(p, l)) }
+                            item("압축") { ask(Ask.Zip(p, l)) }
+                            if (p.conn == null && l.none { it.isDir }) item("공유") { Open.share(ctx, l) }
                             l.singleOrNull()?.takeIf { !it.isDir }?.let { e -> item("다른 앱으로 열기") { Open.open(ctx, p.conn, e, p.all, true) } }
                             item("정보") { ask(Ask.Info(p, l)) }
                         }
@@ -253,6 +257,13 @@ private fun PaneView(p: Pane, mod: Modifier, two: Boolean, active: Boolean, onFo
             }
         }
     }
+}
+
+/** 정렬 창의 한 줄. 누르면 바로 바뀌고 창은 그대로 있어 견주어 볼 수 있다. */
+@Composable
+private fun Picks(title: String, names: List<String>, now: Int, pick: (Int) -> Unit) {
+    Text(title, Modifier.padding(top = 4.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { names.forEachIndexed { i, n -> FilterChip(i == now, { pick(i) }, { Text(n) }) } }
 }
 
 @Composable
@@ -332,7 +343,7 @@ private fun Files(p: Pane, onFocus: () -> Unit, onOpen: (Entry) -> Unit) {
     val fmt = remember { SimpleDateFormat("yy-MM-dd HH:mm", Locale.KOREA) }
     val key = "${p.conn}|${p.path}"
     if (l.isEmpty() && !p.loading && p.error.isEmpty()) return Box(Modifier.fillMaxSize(), Alignment.Center) { Text(if (p.query.isNullOrEmpty()) "빈 폴더" else "찾는 파일 없음", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    val grid = p.grid
+    val grid = p.grid; val zoom = p.zoom; val big = zoom == Zoom.BIG; val tiny = zoom == Zoom.SMALL
     val art = remember(p.all) { Media.cover(p.all) }
     // 폴더에서 마지막에 듣던 파일
     val heard = remember(p.all, Last.tick) { p.path?.let { Last.get(p.conn, it) }?.let { h -> p.all.firstOrNull { it.path == h } }?.takeIf { p.all.count(ViewerActivity::isAudio) > 1 && OpenWith.of(it) == OpenWith.INSIDE } }
@@ -346,19 +357,24 @@ private fun Files(p: Pane, onFocus: () -> Unit, onOpen: (Entry) -> Unit) {
                 Text("이어듣기  " + heard.name.substringBeforeLast('.') + if (from > 0) "  ·  ${Play.clock(from)}" else "", Modifier.padding(start = 12.dp), MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         Box(Modifier.weight(1f)) {
-            LazyVerticalGrid(if (grid) GridCells.Adaptive(128.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(), state, contentPadding = PaddingValues(if (grid) 8.dp else 0.dp)) {
+            LazyVerticalGrid(if (grid) GridCells.Adaptive(if (big) 168.dp else if (tiny) 92.dp else 128.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(), state, contentPadding = PaddingValues(if (grid) 8.dp else 0.dp)) {
                 items(l, { it.path }) { e ->
                     val sel = e.path in p.selected
                     val m = Modifier.combinedClickable(onLongClick = { onFocus(); p.toggle(e) }) { onOpen(e) }
                     val note = if (e.isDir) (if (e.time > 0) fmt.format(Date(e.time)) else "") else Formatter.formatFileSize(ctx, e.size) + if (e.time > 0) "  ·  " + fmt.format(Date(e.time)) else ""
                     if (grid) Column(Modifier.padding(4.dp).clip(RoundedCornerShape(10.dp)).then(if (sel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier).background(MaterialTheme.colorScheme.surfaceContainerHighest).then(m)) {
-                        Thumb(p.conn, e, Modifier.fillMaxWidth().height(96.dp), 48, art)
-                        Text(e.name, Modifier.padding(8.dp, 6.dp).heightIn(min = 40.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                    } else Row(m.fillMaxWidth().background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).padding(12.dp, 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).clickable { onFocus(); p.toggle(e) }, Alignment.Center) { if (sel) Icon(Icons.Default.Check, "선택됨") else Thumb(p.conn, e, Modifier.fillMaxSize(), 28, art) }
-                        Column(Modifier.padding(start = 14.dp)) {
-                            Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(if (p.deep != null) Paths.parent(e.path) else note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Thumb(p.conn, e, Modifier.fillMaxWidth().height(if (big) 150.dp else if (tiny) 68.dp else 96.dp), if (big) 72 else if (tiny) 36 else 48, art, big)
+                        Text(e.name, Modifier.padding(if (tiny) 6.dp else 8.dp, if (tiny) 4.dp else 6.dp).heightIn(min = if (tiny) 32.dp else 40.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = if (tiny) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
+                    } else Row(m.fillMaxWidth().background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).padding(12.dp, if (big) 9.dp else if (tiny) 4.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(if (big) 76.dp else if (tiny) 30.dp else 44.dp).clip(RoundedCornerShape(6.dp)).clickable { onFocus(); p.toggle(e) }, Alignment.Center) { if (sel) Icon(Icons.Default.Check, "선택됨") else Thumb(p.conn, e, Modifier.fillMaxSize(), if (big) 48 else if (tiny) 22 else 28, art, big) }
+                        val sub = if (p.deep != null) Paths.parent(e.path) else note
+                        // 작게 볼 때는 한 줄에 다 넣는다
+                        if (tiny) {
+                            Text(e.name, Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                            Text(sub, Modifier.widthIn(max = 220.dp).padding(end = 12.dp), MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                        } else Column(Modifier.padding(start = 14.dp)) {
+                            Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = if (big) MaterialTheme.typography.titleMedium else LocalTextStyle.current)
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -372,34 +388,36 @@ private val memory = object : LruCache<String, Bitmap>(48 shl 20) { override fun
 private val gate = Semaphore(4)
 private val far = Semaphore(2)
 private val thumbs by lazy { Thumbs(Core.ctx) }
+private val larger by lazy { Thumbs(Core.ctx, 640) }   // 크게 볼 때
 
 /** 받은 그림을 목록에 맞게 줄인다 */
-private fun small(d: ByteArray): Bitmap? {
+private fun small(d: ByteArray, min: Int = 240): Bitmap? {
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(d, 0, d.size, o)
-    var s = 1; while (minOf(o.outWidth, o.outHeight) / (s * 2) >= 240) s *= 2
+    var s = 1; while (minOf(o.outWidth, o.outHeight) / (s * 2) >= min) s *= 2
     return BitmapFactory.decodeByteArray(d, 0, d.size, BitmapFactory.Options().apply { inSampleSize = s })
 }
 /** 폴더의 표지 그림. 파일마다 다시 읽지 않게 기억한다. */
 private fun small(conn: String?, c: Entry): Bitmap? { val k = "$conn|${c.path}|${c.time}"; return memory.get(k) ?: (if (conn == null) thumbs.get(File(c.path)) else Core.again(conn) { x -> x.read(c.path).use { it.readBytes() } })?.let(::small)?.also { memory.put(k, it) } }
 
 @Composable
-private fun Thumb(conn: String?, e: Entry, mod: Modifier, icon: Int, art: Entry? = null) {
+private fun Thumb(conn: String?, e: Entry, mod: Modifier, icon: Int, art: Entry? = null, big: Boolean = false) {
     val mime = if (e.isDir) "" else HttpServer.mime(e.name)
-    val key = "$conn|${e.path}|${e.time}"
+    val key = "$conn|${e.path}|${e.time}"; val kept = if (big) "$key|big" else key; val min = if (big) 400 else 240; val maker = if (big) larger else thumbs
     val media = mime.startsWith("video/") || mime.startsWith("audio/")
     val can = media || mime.startsWith("image/") && !mime.contains("svg")
     val life = LocalLifecycleOwner.current.lifecycle
     // 표지가 없는 소리는 같은 폴더의 그림을 보여 준다
     val cover = art?.takeIf { mime.startsWith("audio/") && Paths.parent(it.path) == Paths.parent(e.path) }
-    val bmp by produceState(memory.get(key), key, cover) {
-        if (value != null || !can) return@produceState
+    val bmp by produceState(memory.get(kept) ?: memory.get(key), kept, cover) {
+        memory.get(kept)?.let { value = it; return@produceState }
+        if (!can) return@produceState
         // 서버의 영상과 소리는 몇 개씩만, 이 화면이 보일 때만 읽어서 재생을 방해하지 않는다
         if (conn != null && media) kotlinx.coroutines.delay(300)
         value = (if (conn != null && media) far else gate).withPermit { life.withStarted { }; withContext(Dispatchers.IO) { val here = coroutineContext; runCatching {
             // 서버의 사진은 너무 크지 않은 것만 받아서 줄인다
-            val b = if (conn == null) thumbs.get(File(e.path)) else if (media) thumbs.get("$key|${e.size}", mime.startsWith("video/"), e.size, { here.isActive }) { Core.again(conn) { it.reader(e.path) } } else if (e.size in 1..15_000_000) Core.again(conn) { fs -> fs.read(e.path).use { it.readBytes() } } else null
-            if (b == null && cover != null) small(conn, cover) else b?.let(::small)?.also { memory.put(key, it) }
-        }.getOrNull() } }
+            val b = if (conn == null) maker.get(File(e.path)) else if (media) maker.get("$key|${e.size}", mime.startsWith("video/"), e.size, { here.isActive }) { Core.again(conn) { it.reader(e.path) } } else if (e.size in 1..15_000_000) Core.again(conn) { fs -> fs.read(e.path).use { it.readBytes() } } else null
+            if (b == null && cover != null) small(conn, cover) else b?.let { small(it, min) }?.also { memory.put(kept, it) }
+        }.getOrNull() } } ?: value
     }
     Box(mod, Alignment.Center) {
         val b = bmp

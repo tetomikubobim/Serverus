@@ -203,22 +203,33 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
         val side = when (code) { KeyEvent.KEYCODE_DPAD_LEFT -> -1; KeyEvent.KEYCODE_DPAD_RIGHT -> 1; else -> 0 }
         val up = when (code) { KeyEvent.KEYCODE_DPAD_DOWN -> -1; KeyEvent.KEYCODE_DPAD_UP -> 1; else -> 0 }
         val space = code == KeyEvent.KEYCODE_SPACE
+        val jump = when (code) { KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> -1; KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> 1; else -> 0 }
+        val next = when (code) { KeyEvent.KEYCODE_MEDIA_PREVIOUS -> -1; KeyEvent.KEYCODE_MEDIA_NEXT -> 1; else -> 0 }
+        fun show() { bars = true; touched++ }
+        fun skip(d: Int) { if (n % 4 == 0) { play.skip(d * 10_000L); note = if (d < 0) "−10초" else "+10초"; show() } }
         when {
+            // 미디어 단추는 화면을 잠가도 듣는다. 사진을 보며 음악을 듣는 중이면 음악 쪽으로 넘긴다.
+            next != 0 && (video || Play.kept == null) -> { if (n == 0) step(next); true }
+            video && jump != 0 -> { skip(jump); true }
+            video && code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { if (n == 0) play.toggle(); show(); true }
+            video && code == KeyEvent.KEYCODE_MEDIA_PLAY -> { if (n == 0 && !play.playing) play.toggle(); show(); true }
+            video && (code == KeyEvent.KEYCODE_MEDIA_PAUSE || code == KeyEvent.KEYCODE_MEDIA_STOP) -> { play.player.pause(); show(); true }
             side == 0 && up == 0 && !space -> false
             locked -> { note = LOCKED; true }
             side != 0 && !video -> { if (n == 0) step(side); true }
             !video -> false
             // 누르고 있으면 너무 빨리 지나가지 않게 띄엄띄엄 옮긴다
-            side != 0 -> { if (n % 4 == 0) { play.skip(side * 10_000L); note = if (side < 0) "−10초" else "+10초"; bars = true; touched++ }; true }
+            side != 0 -> { skip(side); true }
             up != 0 -> {
                 val am = act.getSystemService(AudioManager::class.java)
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, up, 0)
                 note = "음량 ${am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}%"; true
             }
-            else -> { if (n == 0) play.toggle(); true }
+            else -> { if (n == 0) play.toggle(); show(); true }
         }
     }
     play.onNote = { note = it }
+    play.onStep = if (audio) null else ::step
     play.onEnd = { more ->
         // 드라마를 이어 보게 다음 영상으로. 사이에 낀 사진은 건너뛴다.
         val all = play.repeat == Play.ALL
@@ -235,7 +246,7 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
     LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2500); note = "" } }
     // 재생 중에는 잠시 뒤 메뉴를 숨긴다
     LaunchedEffect(bars, touched, play.playing, video) { if (bars && video && !audio && play.playing) { delay(4000); bars = false } }
-    LifecycleStartEffect(Unit) { onStopOrDispose { play.save(); if (play.entry?.let(ViewerActivity::isAudio) != true) play.player.pause() } }
+    LifecycleStartEffect(Unit) { play.front(true); onStopOrDispose { play.save(); if (play.entry?.let(ViewerActivity::isAudio) != true) { play.player.pause(); play.front(false) } } }
     DisposableEffect(Unit) { onDispose { if (play.playing && play.entry?.let(ViewerActivity::isAudio) == true) play.keep() else play.release() } }
     BackHandler(lyrics && !locked) { words = false }
     BackHandler(locked) { note = LOCKED }

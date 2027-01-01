@@ -196,13 +196,15 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
     private var dac = Dac.on(ctx)
     /** DAC 을 꽂거나 빼면 새로 만들어 바뀐다 */
     var player: ExoPlayer by mutableStateOf(make()); private set
-    private fun make() = ExoPlayer.Builder(ctx, Renderers(ctx, dac).setEnableDecoderFallback(true))
+    private fun make() = ExoPlayer.Builder(ctx, Renderers(ctx, dac).setEnableDecoderFallback(true)).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
         .setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory { Source(DefaultDataSource.Factory(ctx).createDataSource()) { stream } }).experimentalParseSubtitlesDuringExtraction(false))
         .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build()
     private val awake = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "serverus:next").apply { setReferenceCounted(false) }
     private var session: MediaSession? = null
     /** entry 가 플레이어에 실제로 들어갔는지. 다음 파일을 준비하는 동안 앞 파일의 위치를 새 파일 것으로 읽지 않게 한다. */
     private var ready = false
+    /** 단추로 넘길 때 화면이 할 일. 영상은 화면이 넘겨야 한다. null 이면 스스로 넘긴다. */
+    var onStep: ((Int) -> Unit)? = null
 
     var entry by mutableStateOf<Entry?>(null); private set
     var error by mutableStateOf(""); private set
@@ -258,7 +260,7 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
             override fun onVideoSizeChanged(v: VideoSize) { shape = v }
             override fun onMediaMetadataChanged(m: MediaMetadata) { inside = m.artworkData }
             override fun onPlaybackStateChanged(s: Int) { if (s == Player.STATE_ENDED) ended() }
-            override fun onPlayWhenReadyChanged(on: Boolean, why: Int) { if (!on) save() }
+            override fun onPlayWhenReadyChanged(on: Boolean, why: Int) { if (on) asked = 0 else save() }
             override fun onPlayerError(e: PlaybackException) {
                 save()
                 error = when (e.errorCode) {
@@ -328,12 +330,12 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
         if (kept === this || Dac.on(ctx) == dac) return
         save(); ready = false; dac = !dac
         val old = player; player = make(); listen(); player.setPlaybackSpeed(speed)
-        session?.player = Remote(player, ::step)
+        session?.player = remote()
         old.release()
     }
 
     /** 화면은 닫혀도 소리는 계속 튼다. 끝까지 다 틀면 스스로 정리한다. */
-    fun keep() { save(); onNote = {}; onEnd = { _ -> scope.launch { if (kept === this@Play) drop() } }; kept = this }
+    fun keep() { save(); onNote = {}; onStep = null; onEnd = { _ -> scope.launch { if (kept === this@Play) drop() } }; kept = this }
 
     fun open(e: Entry) {
         val sound = ViewerActivity.isAudio(e); val how = begin; begin = ASK; hold = false
@@ -343,7 +345,7 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
         // 그래서 소리끼리는 앞 곡을 멈춰만 두고 바꿔 끼운다. 준비하는 사이 기기가 잠들지 않게도 한다.
         if (sound && entry?.let(ViewerActivity::isAudio) == true) { job?.cancel(); save(); ready = false; player.pause(); error = ""; at = 0; total = 0; tracks = Tracks.EMPTY; lyrics = emptyList() } else close()
         entry = e; waiting = true
-        if (sound) { awake.acquire(60_000); host(); Last.put(conn, Paths.parent(e.path), e) }
+        if (sound) { awake.acquire(60_000); host(true); Last.put(conn, Paths.parent(e.path), e) } else host(false)
         job = scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { prepare(e) } }
             ensureActive()
@@ -385,11 +387,19 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
     /** 같은 폴더에 있는 파일들 */
     private fun around(e: Entry): List<Entry> { val dir = Paths.parent(e.path); return if (folder.firstOrNull()?.let { Paths.parent(it.path) } == dir) folder else Core.again(conn) { it.list(dir) } }
 
-    /** 재생 알림을 맡을 서비스를 붙인다. 화면이 보일 때 불리므로 서비스를 띄울 수 있다. */
-    private fun host() {
+    private fun remote() = Remote(player) { d -> onStep?.invoke(d) ?: step(d) }
+    /** 영상 화면이 보이는 동안만 이어폰과 키보드의 재생 단추를 받는다. 안 보일 때 눌러 소리만 나오는 일을 막는다. */
+    fun front(on: Boolean) {
+        if (on) { if (entry?.let(ViewerActivity::isVideo) == true) host(false) }
+        else if (session != null && PlayService.now !== session) { session?.release(); session = null }
+    }
+
+    /** 재생 단추를 받을 세션을 만든다. 소리면 재생 알림을 맡을 서비스도 붙인다. 화면이 보일 때 불리므로 서비스를 띄울 수 있다. */
+    private fun host(sound: Boolean) {
         if (session != null) return
         val back = PendingIntent.getActivity(ctx, 2, ViewerActivity.now(ctx).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(ctx, Remote(player, ::step)).setId("play${System.nanoTime()}").setSessionActivity(back).build()
+        session = MediaSession.Builder(ctx, remote()).setId("play${System.nanoTime()}").setSessionActivity(back).build()
+        if (!sound) return
         PlayService.now = session
         runCatching { ctx.startService(Intent(ctx, PlayService::class.java)) }
     }
@@ -411,7 +421,8 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
         return MediaItem.Builder().setUri(uri).setMediaMetadata(MediaMetadata.Builder().setTitle(e.name.substringBeforeLast('.')).build()).setSubtitleConfigurations(subs).build().let { Triple(it, s, words) }
     }
 
-    fun toggle() { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); if (playing) player.pause() else player.play() }
+    // 이어폰의 정지 단추로 멈췄으면 다시 준비해야 나온다
+    fun toggle() { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); if (ready && player.playbackState == Player.STATE_IDLE) player.prepare(); if (playing) player.pause() else player.play() }
     // 길이를 모를 때 옮기면 처음으로 가 버린다
     fun seek(to: Long) { if (total > 0) player.seekTo(to.coerceIn(0, total)); tick() }
     fun skip(ms: Long) = seek(player.currentPosition + ms)

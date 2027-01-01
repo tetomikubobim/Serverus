@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.let { b -> panes.forEachIndexed { i, p -> b.getString("p$i")?.let { p.go(b.getString("c$i"), it) } } }
         fromNotice(intent)
         Thread { Update.checkQuietly() }.start()
+        if (savedInstanceState == null) com.serverus.core.Jobs.tidy()
         setContent {
             AppTheme { Surface(Modifier.fillMaxSize()) { Root() } }
         }

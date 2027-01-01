@@ -31,17 +31,19 @@ class Job(val title: String, val quick: Boolean = false, private val work: (Job)
     @Volatile var files = 0
     @Volatile var filesDone = 0
     @Volatile var current = ""
+    @Volatile var phase = ""
     @Volatile var note = ""
     @Volatile var speed = 0L
     @Volatile override var cancelled = false
     /** 0~1. 아직 모르면 null */
     val part: Float? get() = when { total > 0 -> (done.toFloat() / total).coerceIn(0f, 1f); files > 0 -> (filesDone.toFloat() / files).coerceIn(0f, 1f); else -> null }
-    val count get() = if (files > 0) "$filesDone/$files" else ""
+    val count get() = listOf(phase, if (files > 0) "$filesDone/$files" else "").filter { it.isNotEmpty() }.joinToString(" ")
     private var markT = 0L; private var markB = 0L
 
     override fun total(bytes: Long, files: Int) { total = bytes; this.files = files }
     override fun file(name: String) { current = name; note = "" }
     override fun fileDone() { filesDone++ }
+    override fun phase(name: String) { phase = name; total = 0; done = 0; files = 0; filesDone = 0; current = ""; note = ""; speed = 0; markT = 0 }
     override fun note(msg: String) { note = msg; speed = 0 }
     override fun moved(bytes: Long) {
         done += bytes
@@ -51,7 +53,7 @@ class Job(val title: String, val quick: Boolean = false, private val work: (Job)
 
     fun run() {
         if (cancelled) { state = State.CANCEL; return }
-        state = State.RUN; done = 0; filesDone = 0; note = ""; markT = 0
+        state = State.RUN; phase("")
         state = try { work(this); State.DONE } catch (e: CancellationException) { State.CANCEL } catch (e: Throwable) { note = Core.message(e); State.FAIL }
         speed = 0
     }
@@ -80,6 +82,19 @@ object Jobs {
             engine(j).run(src, items, dst, dir, clash, move)
             if (dst == null) scanMedia(items.map { com.serverus.fs.Paths.join(dir, it.name) })
         }
+
+    private val temp get() = java.io.File(Core.ctx.externalCacheDir ?: Core.ctx.cacheDir, "arc")
+    private fun far(j: Job) = FarArchive(temp, Core::fs, Core::reset, j)
+    /** 지난번에 앱이 죽어 남은 임시 파일을 비운다. 작업과 같은 줄에 세워 쓰는 중인 것을 지우지 않는다. */
+    fun tidy() = pool.execute { runCatching { temp.deleteRecursively() } }
+
+    /** 하나가 안 풀려도 나머지는 풀리게 파일마다 따로 한다 */
+    fun unzip(conn: String?, items: List<Entry>, password: String?) = items.forEach { e -> add("풀기: ${e.name}") { j ->
+        if (conn == null) scanMedia(listOf(Archive.extract(java.io.File(e.path), password, j).path)) else far(j).extract(conn, e, password)
+    } }
+    fun zip(conn: String?, items: List<Entry>, dir: String, name: String, password: String?) = add("압축: $name") { j ->
+        if (conn == null) Archive.create(items.map { java.io.File(it.path) }, java.io.File(dir, name), password, j) else far(j).create(conn, items, dir, name, password)
+    }
 
     private fun engine(j: Job) = CopyEngine(Core::fs, Core::reset, j)
 

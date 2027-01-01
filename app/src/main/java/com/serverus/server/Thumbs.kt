@@ -23,13 +23,13 @@ import java.security.MessageDigest
 import java.util.concurrent.Semaphore
 
 /** 사진·영상·소리(표지) 미리보기. 만든 것은 캐시에 두고 재사용한다. */
-class Thumbs(ctx: Context) {
+class Thumbs(ctx: Context, private val side: Int = 320) {
     private val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
     private val gate = Semaphore(3)
 
     fun get(f: File): ByteArray? = get("${f.path}|${f.length()}|${f.lastModified()}") {
         val mime = HttpServer.mime(f.name)
-        if (mime.startsWith("image/")) ThumbnailUtils.createImageThumbnail(f, Size(320, 320), null)
+        if (mime.startsWith("image/")) ThumbnailUtils.createImageThumbnail(f, Size(side, side), null)
         else MediaMetadataRetriever().use { r -> r.setDataSource(f.path); media(r, mime.startsWith("video/")) { it.setDataSource(f.path) } }
     }
 
@@ -44,7 +44,7 @@ class Thumbs(ctx: Context) {
     private class Later(e: Throwable?) : Exception(e)
 
     private fun get(id: String, make: () -> Bitmap?): ByteArray? {
-        val c = File(dir, MessageDigest.getInstance("SHA-1").digest("3|$id".toByteArray()).joinToString("") { "%02x".format(it) })
+        val c = File(dir, MessageDigest.getInstance("SHA-1").digest("3${if (side == 320) "" else ".$side"}|$id".toByteArray()).joinToString("") { "%02x".format(it) })
         if (c.exists()) { c.setLastModified(System.currentTimeMillis()); return c.readBytes().takeIf { it.isNotEmpty() } }
         gate.acquire()
         val data = try { make()?.let { b -> ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray() } ?: ByteArray(0) }
@@ -57,11 +57,11 @@ class Thumbs(ctx: Context) {
     private fun media(r: MediaMetadataRetriever, video: Boolean, source: (MediaExtractor) -> Unit): Bitmap? {
         r.embeddedPicture?.let { b -> runCatching { ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(b))) { d, i, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val k = 320f / maxOf(i.size.width, i.size.height); if (k < 1) d.setTargetSize((i.size.width * k).toInt().coerceAtLeast(1), (i.size.height * k).toInt().coerceAtLeast(1))
+            val k = side.toFloat() / maxOf(i.size.width, i.size.height); if (k < 1) d.setTargetSize((i.size.width * k).toInt().coerceAtLeast(1), (i.size.height * k).toInt().coerceAtLeast(1))
         } }.getOrNull()?.let { return it } }
         if (!video) return null
         val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
-        return r.getScaledFrameAtTime(ms * 500, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320) ?: r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320) ?: frame(ms * 500, source)
+        return r.getScaledFrameAtTime(ms * 500, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, side, side) ?: r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, side, side) ?: frame(ms * 500, source)
     }
 
     /** 기기 사양을 넘는 영상(4K 등)은 위의 방법이 실패하므로, 소프트웨어 디코더로 한 장면만 푼다 */
@@ -94,7 +94,7 @@ class Thumbs(ctx: Context) {
     /** 푼 장면(YUV)에서 필요한 점만 골라 작은 그림으로 만든다 */
     private fun shrink(i: Image, turn: Int): Bitmap? {
         if (i.format != ImageFormat.YUV_420_888) return null
-        val r = i.cropRect; val k = maxOf(1f, maxOf(r.width(), r.height()) / 320f); val w = (r.width() / k).toInt().coerceAtLeast(1); val h = (r.height() / k).toInt().coerceAtLeast(1)
+        val r = i.cropRect; val k = maxOf(1f, maxOf(r.width(), r.height()) / side.toFloat()); val w = (r.width() / k).toInt().coerceAtLeast(1); val h = (r.height() / k).toInt().coerceAtLeast(1)
         val (py, pu, pv) = i.planes; val px = IntArray(w * h)
         fun v(p: Image.Plane, x: Int, y: Int) = p.buffer.get(y * p.rowStride + x * p.pixelStride).toInt() and 255
         for (y in 0 until h) for (x in 0 until w) {

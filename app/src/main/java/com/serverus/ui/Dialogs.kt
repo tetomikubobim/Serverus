@@ -27,6 +27,8 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
+private const val FAR = "이 기기에 잠깐 받아서 한 뒤 서버에 올립니다. 큰 파일은 오래 걸립니다."
+
 /** 지울지 묻는다. 탐색기와 뷰어가 같이 쓴다. done 은 지우기를 시작했을 때 부른다. */
 @Composable
 fun DeleteDialog(conn: String?, items: List<Entry>, close: () -> Unit, done: () -> Unit) {
@@ -138,26 +140,28 @@ fun Dialogs(a: Ask, set: (Ask?) -> Unit, start: (Clip, Pane, Clash) -> Unit) {
             var n by remember { mutableStateOf(if (a.items.size == 1) a.items[0].name.substringBeforeLast('.').ifEmpty { a.items[0].name } else Paths.name(a.pane.path!!)) }
             var seven by remember { mutableStateOf(false) }
             var pw by remember { mutableStateOf("") }
-            val dir = File(a.pane.path!!); val name = n.trim() + if (seven) ".7z" else ".zip"
+            val name = n.trim() + if (seven) ".7z" else ".zip"
             val bad = if (n.isBlank()) "" else BatchRename.problem(listOf(name), a.pane.all.map { it.name })
             box("압축", "만들기", bad == null, {
-                Jobs.add("압축: $name") { j -> Archive.create(a.items.map { File(it.path) }, File(dir, name), pw.takeIf { seven && it.isNotEmpty() }, j) }
+                Jobs.zip(a.pane.conn, a.items, a.pane.path!!, name, pw.takeIf { seven && it.isNotEmpty() })
                 a.pane.selected = emptySet(); set(null)
             }) {
                 OutlinedTextField(n, { n = it }, label = { Text("파일 이름") }, suffix = { Text(if (seven) ".7z" else ".zip") }, singleLine = true)
                 Row { FilterChip(!seven, { seven = false }, { Text("ZIP") }); Spacer(Modifier.width(8.dp)); FilterChip(seven, { seven = true }, { Text("7z") }) }
                 if (seven) OutlinedTextField(pw, { pw = it }, label = { Text("암호 (선택)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                 else Text("암호는 7z 만 걸 수 있습니다", style = MaterialTheme.typography.bodySmall)
+                if (a.pane.conn != null) Text(FAR, style = MaterialTheme.typography.bodySmall)
                 if (!bad.isNullOrEmpty()) Text(bad, color = MaterialTheme.colorScheme.error)
             }
         }
 
         is Ask.Unzip -> {
             var pw by remember { mutableStateOf("") }
-            box("압축 풀기", "풀기", onOk = { Jobs.add("풀기: ${a.e.name}") { j -> Jobs.scanMedia(listOf(Archive.extract(File(a.e.path), pw.ifEmpty { null }, j).path)) }; set(null) }, extra = {
-                TextButton({ set(null); Open.open(ctx, null, a.e, emptyList()) }) { Text("다른 앱으로") }
+            box("압축 풀기", "풀기", onOk = { Jobs.unzip(a.pane.conn, a.items, pw.ifEmpty { null }); a.pane.selected = emptySet(); set(null) }, extra = {
+                if (a.items.size == 1) TextButton({ set(null); Open.open(ctx, a.pane.conn, a.items[0], emptyList()) }) { Text("다른 앱으로") }
             }) {
-                Text("${a.e.name}\n같은 위치의 새 폴더에 풉니다")
+                Text(Jobs.label(a.items) + if (a.items.size > 1) "\n파일마다 새 폴더를 만들어 풉니다" else "\n같은 위치의 새 폴더에 풉니다")
+                if (a.pane.conn != null) Text(FAR, style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(pw, { pw = it }, label = { Text("암호 (걸려 있을 때만)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             }
         }

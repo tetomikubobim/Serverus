@@ -35,7 +35,7 @@ fun JobsScreen() {
                 Text(when (j.state) {
                     Job.State.WAIT -> "기다리는 중"; Job.State.CANCEL -> "취소됨"; Job.State.FAIL -> "실패: ${j.note}"
                     Job.State.DONE -> "완료" + if (j.total > 0) " · ${size(j.total)}" else if (j.files > 0) " · ${j.files}개" else ""
-                    Job.State.RUN -> j.note.ifEmpty { (if (j.files > 0) "${j.count}개" else "준비 중…") + (if (j.total > 0) " · ${size(j.done)} / ${size(j.total)}" else "") + (if (j.speed > 0) " · ${size(j.speed)}/s" else "") + left }
+                    Job.State.RUN -> j.note.ifEmpty { (if (j.files > 0) "${j.count}개" else j.phase.ifEmpty { "준비 중…" }) + (if (j.total > 0) " · ${size(j.done)} / ${size(j.total)}" else "") + (if (j.speed > 0) " · ${size(j.speed)}/s" else "") + left }
                 }, style = MaterialTheme.typography.bodySmall, color = if (j.state == Job.State.FAIL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (run && j.current.isNotEmpty()) Text(j.current, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row { if (run || j.state == Job.State.WAIT) TextButton({ j.cancelled = true }) { Text("취소") }; if (j.state == Job.State.FAIL) TextButton({ Jobs.retry(j) }) { Text("이어서 하기") } }

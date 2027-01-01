@@ -18,6 +18,8 @@ interface Progress {
     fun moved(bytes: Long)
     fun fileDone()
     fun note(msg: String)
+    /** 여러 단계로 된 일의 다음 단계. 센 것은 처음부터 다시 센다. */
+    fun phase(name: String) {}
 }
 
 /**

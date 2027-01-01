@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class Sort(val label: String) { NAME("이름"), TIME("최신"), SIZE("크기"), TYPE("종류") }
+enum class Zoom(val label: String) { BIG("크게"), MID("중간"), SMALL("작게") }
 
 /** 탐색 창 하나의 상태. path 가 null 이면 처음 화면(저장소·즐겨찾기). */
 class Pane(private val key: String, private val scope: CoroutineScope) {
@@ -33,6 +34,8 @@ class Pane(private val key: String, private val scope: CoroutineScope) {
     var sort by mutableStateOf(Sort.entries[Core.num("sort$key").coerceIn(0, 3)]); private set
     var hidden by mutableStateOf(Core.flag("hidden", false)); private set
     var grid by mutableStateOf(Core.flag("grid$key", false)); private set
+    // 저장한 적이 없으면(0) 중간
+    var zoom by mutableStateOf(Zoom.entries[(Core.num("zoom$key") + 1).coerceIn(0, 2)]); private set
     var tick by mutableIntStateOf(0); private set
     /** 떠났던 폴더로 돌아올 때 스크롤 위치를 되살린다 */
     val scroll = HashMap<String, Pair<Int, Int>>()
@@ -119,7 +122,8 @@ class Pane(private val key: String, private val scope: CoroutineScope) {
     fun stopSearch() { query = null; if (deep != null) { deep = null; refresh() } }
     fun sortBy(s: Sort) { sort = s; Core.num("sort$key", s.ordinal) }
     fun toggleHidden() { hidden = !hidden; Core.flag("hidden", false, hidden) }
-    fun toggleGrid() { grid = !grid; Core.flag("grid$key", false, grid) }
+    fun showGrid(on: Boolean) { grid = on; Core.flag("grid$key", false, on) }
+    fun zoomTo(z: Zoom) { zoom = z; Core.num("zoom$key", z.ordinal - 1) }
     fun toggle(e: Entry) { selected = if (e.path in selected) selected - e.path else selected + e.path }
     fun picked(): List<Entry> = (deep ?: all).filter { it.path in selected }
 
