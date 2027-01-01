@@ -209,6 +209,8 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
     var playing by mutableStateOf(false); private set
     var waiting by mutableStateOf(false); private set
     var at by mutableLongStateOf(0L)
+    /** 화면을 밀어 고르는 중인 자리 */
+    var scrub by mutableStateOf<Long?>(null)
     var total by mutableLongStateOf(0L); private set
     var speed by mutableStateOf(1f); private set
     var shape: VideoSize by mutableStateOf(VideoSize.UNKNOWN); private set
@@ -410,7 +412,9 @@ class Play(private val ctx: Context, val conn: String?, list: List<Entry>, val f
     }
 
     fun toggle() { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); if (playing) player.pause() else player.play() }
-    fun seek(to: Long) { player.seekTo(to.coerceIn(0, maxOf(0, total))); tick() }
+    // 길이를 모를 때 옮기면 처음으로 가 버린다
+    fun seek(to: Long) { if (total > 0) player.seekTo(to.coerceIn(0, total)); tick() }
+    fun skip(ms: Long) = seek(player.currentPosition + ms)
     fun rate(s: Float) { speed = s; player.setPlaybackSpeed(s) }
     /** 짧은 노래는 늘 처음부터 튼다 */
     fun save() { entry?.let { if (ready && total > 0 && (!ViewerActivity.isAudio(it) || total >= 600_000)) Resume.put(conn, it.path, player.currentPosition, total) } }

@@ -12,7 +12,10 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Build
 import android.provider.Settings
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.Toast
@@ -106,9 +109,21 @@ class ViewerActivity : ComponentActivity() {
         window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         WindowCompat.getInsetsController(window, window.decorView).run { systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE; hide(WindowInsetsCompat.Type.systemBars()) }
         setContent { AppTheme { Viewer(p, if (old != null) p.items.indexOf(p.entry) else b?.getInt("at") ?: at, { at = it }) { finish() } } }
+        addContentView(catch, ViewGroup.LayoutParams(1, 1)); catch.requestFocus()
     }
     override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putInt("at", at); o.putBoolean("audio", play?.entry?.let(::isAudio) == true) }
     override fun onDestroy() { super.onDestroy(); if (isFinishing && list === mine) list = emptyList() }
+    /** 글쇠(코드, 누르고 있는 횟수). 처리했으면 true */
+    var onKey: (Int, Int) -> Boolean = { _, _ -> false }
+    private val held = HashSet<Int>()
+    // 화면을 만진 뒤 처음 누른 방향키는 시스템이 초점을 옮기는 데 써 버린다. 보이지 않는 뷰가 초점을 쥐고 있으면 그대로 넘어온다.
+    private val catch by lazy { View(this).apply { isFocusable = true; isFocusableInTouchMode = true; defaultFocusHighlightEnabled = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO } }
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean { if (e.actionMasked == MotionEvent.ACTION_DOWN && !catch.isFocused) catch.requestFocus(); return super.dispatchTouchEvent(e) }
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.action == KeyEvent.ACTION_UP && held.remove(e.keyCode)) return true
+        if (e.action == KeyEvent.ACTION_DOWN && !e.isAltPressed && !e.isCtrlPressed && !e.isMetaPressed && onKey(e.keyCode, e.repeatCount)) { held.add(e.keyCode); return true }
+        return super.dispatchKeyEvent(e)
+    }
     private var mine: List<Entry>? = null
     private var play: Play? = null
 
@@ -139,6 +154,7 @@ class ViewerActivity : ComponentActivity() {
     }
 }
 
+private const val LOCKED = "잠김. 화면을 눌러 자물쇠를 푸세요"
 private val BAR = Color(0xD9101418)
 
 /** 자막과 가사의 글자 크기(%). 영상과 소리를 따로 기억한다. */
@@ -170,7 +186,7 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
     val e = items.getOrNull(pager.settledPage) ?: return
     val audio = ViewerActivity.isAudio(e)
     val video = ViewerActivity.isVideo(e) || audio   // 플레이어로 트는 것
-    val slide = audio || video && Core.num("swipe") == 1   // 좌우로 밀면 앞뒤로 이동
+    val slide = audio || video && Core.num("videoSwipe") == 0   // 좌우로 밀면 앞뒤로 이동
     val lyrics = words && audio && play.lyrics.isNotEmpty()
 
     fun step(d: Int) {
@@ -182,6 +198,25 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
     fun turn() {
         if (!video) turns[e.path] = ((turns[e.path] ?: 0) + 1) % 4
         else act.requestedOrientation = if (act.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+    (act as ViewerActivity).onKey = { code, n ->
+        val side = when (code) { KeyEvent.KEYCODE_DPAD_LEFT -> -1; KeyEvent.KEYCODE_DPAD_RIGHT -> 1; else -> 0 }
+        val up = when (code) { KeyEvent.KEYCODE_DPAD_DOWN -> -1; KeyEvent.KEYCODE_DPAD_UP -> 1; else -> 0 }
+        val space = code == KeyEvent.KEYCODE_SPACE
+        when {
+            side == 0 && up == 0 && !space -> false
+            locked -> { note = LOCKED; true }
+            side != 0 && !video -> { if (n == 0) step(side); true }
+            !video -> false
+            // 누르고 있으면 너무 빨리 지나가지 않게 띄엄띄엄 옮긴다
+            side != 0 -> { if (n % 4 == 0) { play.skip(side * 10_000L); note = if (side < 0) "−10초" else "+10초"; bars = true; touched++ }; true }
+            up != 0 -> {
+                val am = act.getSystemService(AudioManager::class.java)
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, up, 0)
+                note = "음량 ${am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}%"; true
+            }
+            else -> { if (n == 0) play.toggle(); true }
+        }
     }
     play.onNote = { note = it }
     play.onEnd = { more ->
@@ -203,12 +238,12 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
     LifecycleStartEffect(Unit) { onStopOrDispose { play.save(); if (play.entry?.let(ViewerActivity::isAudio) != true) play.player.pause() } }
     DisposableEffect(Unit) { onDispose { if (play.playing && play.entry?.let(ViewerActivity::isAudio) == true) play.keep() else play.release() } }
     BackHandler(lyrics && !locked) { words = false }
-    BackHandler(locked) { note = "잠김. 화면을 눌러 자물쇠를 푸세요" }
+    BackHandler(locked) { note = LOCKED }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, pageSpacing = 12.dp, userScrollEnabled = !zoomed && !locked && !slide, key = { items[it].path }) { n ->
             val x = items[n]; val current = pager.settledPage == n
-            if (!ViewerActivity.isImage(x)) VideoPage(play, current && play.entry == x, fit, locked, slide, lyrics, if (bars && !locked) barH else 0, { note = it }) { bars = !bars; touched++ }
+            if (!ViewerActivity.isImage(x)) VideoPage(play, current && play.entry == x, fit, locked, slide, lyrics, if (bars && !locked) barH else 0, { note = it }, { bars = true; touched++ }) { bars = !bars; touched++ }
             else ImagePage(conn, x, turns[x.path] ?: 0, current, { if (current) zoomed = it }) { bars = !bars }
         }
         if (lyrics) Lyrics(play, locked, with(LocalDensity.current) { (if (bars && !locked) barH else 0).toDp() }) { bars = !bars; touched++ }
@@ -263,15 +298,18 @@ private fun Viewer(play: Play, start: Int, onPage: (Int) -> Unit, close: () -> U
 @Composable
 private fun VideoBar(play: Play, audio: Boolean, words: Boolean, showWords: () -> Unit, say: (String) -> Unit, touch: () -> Unit, step: (Int) -> Unit, lock: () -> Unit, fit: () -> Unit) {
     var drag by remember { mutableStateOf<Float?>(null) }
+    val at = drag?.toLong() ?: play.scrub ?: play.at
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(Play.clock(drag?.toLong() ?: play.at), color = Color.White)
-        Slider(drag ?: play.at.toFloat().coerceIn(0f, maxOf(1f, play.total.toFloat())), { drag = it; touch() }, Modifier.weight(1f).padding(horizontal = 12.dp), enabled = play.total > 0, valueRange = 0f..maxOf(1f, play.total.toFloat()), onValueChangeFinished = { drag?.let { play.seek(it.toLong()) }; drag = null })
+        Text(Play.clock(at), color = Color.White)
+        Slider(drag ?: at.toFloat().coerceIn(0f, maxOf(1f, play.total.toFloat())), { drag = it; touch() }, Modifier.weight(1f).padding(horizontal = 12.dp), enabled = play.total > 0, valueRange = 0f..maxOf(1f, play.total.toFloat()), onValueChangeFinished = { drag?.let { play.seek(it.toLong()) }; drag = null })
         Text(Play.clock(play.total), color = Color.White)
     }
     val buttons = @Composable {
+        IconButton({ play.skip(-10_000); touch() }) { Icon(painterResource(R.drawable.ic_back10), "10초 뒤로", tint = Color.White) }
         IconButton({ step(-1) }) { Icon(painterResource(R.drawable.ic_prev), "이전", tint = Color.White) }
         IconButton({ play.toggle(); touch() }, Modifier.padding(horizontal = 18.dp).size(56.dp)) { Icon(if (play.playing) painterResource(R.drawable.ic_pause) else androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Default.PlayArrow), if (play.playing) "일시 정지" else "재생", Modifier.size(40.dp), Color.White) }
         IconButton({ step(1) }) { Icon(painterResource(R.drawable.ic_next), "다음", tint = Color.White) }
+        IconButton({ play.skip(10_000); touch() }) { Icon(painterResource(R.drawable.ic_fwd10), "10초 앞으로", tint = Color.White) }
     }
     val tools = @Composable {
         if (audio && play.lyrics.isNotEmpty()) TextButton(showWords) { Text(if (words) "가사 접기" else "가사 전체") }
@@ -321,14 +359,14 @@ private fun Picker(name: String, l: List<Play.Choice>, touch: () -> Unit) {
 /** 두 번 탭: 왼쪽 10초 뒤로, 오른쪽 10초 앞으로, 가운데 멈춤. 위아래로 밀기: 왼쪽 밝기, 오른쪽 음량. slide 면 좌우로 밀어 앞뒤로 옮긴다. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, slide: Boolean, plain: Boolean, bar: Int, note: (String) -> Unit, onTap: () -> Unit) {
+private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, slide: Boolean, plain: Boolean, bar: Int, note: (String) -> Unit, show: () -> Unit, onTap: () -> Unit) {
     val act = LocalContext.current as Activity
-    val tap by rememberUpdatedState(onTap); val say by rememberUpdatedState(note)
+    val tap by rememberUpdatedState(onTap); val say by rememberUpdatedState(note); val seen by rememberUpdatedState(show)
     val sound = play.entry?.takeIf { on && ViewerActivity.isAudio(it) }
     Box(Modifier.fillMaxSize().clipToBounds()
         .pointerInput(on, locked) {
             detectTapGestures(onDoubleTap = if (!on || locked) null else ({ o ->
-                when { o.x < size.width * .35f -> { play.seek(play.player.currentPosition - 10_000); say("−10초") }; o.x > size.width * .65f -> { play.seek(play.player.currentPosition + 10_000); say("+10초") }; else -> play.toggle() }
+                when { o.x < size.width * .35f -> { play.skip(-10_000); say("−10초") }; o.x > size.width * .65f -> { play.skip(10_000); say("+10초") }; else -> play.toggle() }
             })) { tap() }
         }
         .pointerInput(on, locked) {
@@ -351,12 +389,14 @@ private fun VideoPage(play: Play, on: Boolean, fit: Int, locked: Boolean, slide:
         .pointerInput(on, locked, slide) {
             if (!on || !slide || locked) return@pointerInput
             var from = 0L; var to = 0L; var x = 0f
-            detectHorizontalDragGestures(onDragStart = { from = play.player.currentPosition; to = from; x = 0f }, onDragEnd = { play.seek(to) }) { c, d ->
+            // 미는 동안 재생 막대를 꺼내 어디로 가는지 보여 준다
+            try { detectHorizontalDragGestures(onDragStart = { from = play.player.currentPosition; to = from; x = 0f; seen() }, onDragEnd = { play.seek(to); play.scrub = null }, onDragCancel = { play.scrub = null }) { c, d ->
                 c.consume(); x += d
                 // 끝에서 끝까지 밀면 2분, 긴 소리는 전체의 1/5, 긴 영상은 1/20
                 to = (from + (x / size.width * maxOf(120_000, play.total / if (play.entry?.let(ViewerActivity::isAudio) == true) 5 else 20)).toLong()).coerceIn(0, maxOf(0, play.total))
+                play.scrub = to; seen()
                 say("${Play.clock(to)}  (${if (to < from) "−" else "+"}${Play.clock(kotlin.math.abs(to - from))})")
-            }
+            } } finally { play.scrub = null }
         }, Alignment.Center) {
         val art by produceState<Drawable?>(null, sound != null, play.cover) { value = play.cover?.takeIf { sound != null }?.let { b -> withContext(Dispatchers.IO) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(b))) { d, i, _ -> var n = 1; while (maxOf(i.size.width, i.size.height) / n > 1600) n *= 2; d.setTargetSampleSize(n) } }.getOrNull() } } }
         val pic = (art as? BitmapDrawable)?.bitmap?.takeIf { sound != null }?.let { remember(it) { it.asImageBitmap() } }

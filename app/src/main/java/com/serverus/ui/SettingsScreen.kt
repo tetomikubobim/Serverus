@@ -54,7 +54,7 @@ fun SettingsScreen(panes: List<Pane>) {
             Pick("영상 시작 위치", "start", listOf("이어보기", "처음부터"))
             var ask by remember { mutableStateOf(Core.flag("askStart", false)) }
             Toggle("이어볼지 매번 묻기", "", ask) { ask = it; Core.flag("askStart", false, it) }
-            Pick("영상을 좌우로 밀면", "swipe", listOf("파일 넘기기", "앞뒤로 이동"))
+            Pick("영상을 좌우로 밀면", "videoSwipe", listOf("앞뒤로 이동", "파일 넘기기"))
             var dac by remember { mutableStateOf(Core.flag("dac", true)) }
             Toggle("외장 DAC 고음질 출력", "소리가 이상하면 끄세요", dac) { dac = it; Core.flag("dac", true, it) }
         }
